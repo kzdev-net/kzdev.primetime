@@ -167,6 +167,48 @@ public sealed class UsingPrimeTimeScheduleZoneExtensions
     }
 
 #if NET
+    [Theory]
+    [InlineData(3, 9, 6, 59, 1, 59, -5)]
+    [InlineData(3, 9, 7, 0, 3, 0, -4)]
+    [InlineData(11, 2, 5, 59, 1, 59, -4)]
+    [InlineData(11, 2, 6, 0, 1, 0, -5)]
+    public void ToScheduleDateTimeOffset_AcrossDaylightTransitions_UsesOffsetAtInstant (
+        int month, int day, int utcHour, int minute, int wallHour, int wallMinute, int offsetHours)
+    {
+        TimeZoneInfo.TransitionTime start = TimeZoneInfo.TransitionTime.CreateFloatingDateRule(
+            new DateTime(1, 1, 1, 2, 0, 0), 3, 2, DayOfWeek.Sunday);
+        TimeZoneInfo.TransitionTime end = TimeZoneInfo.TransitionTime.CreateFloatingDateRule(
+            new DateTime(1, 1, 1, 2, 0, 0), 11, 1, DayOfWeek.Sunday);
+        TimeZoneInfo.AdjustmentRule rule = TimeZoneInfo.AdjustmentRule.CreateAdjustmentRule(
+            new DateTime(2025, 1, 1), new DateTime(2025, 12, 31), TimeSpan.FromHours(1), start, end);
+        TimeZoneInfo zone = TimeZoneInfo.CreateCustomTimeZone("Test DST", TimeSpan.FromHours(-5),
+            "Test DST", "Standard", "Daylight", new[] { rule });
+        FakeTimeProvider fake = new();
+        fake.SetLocalTimeZone(zone);
+        IPrimeTime time = new PrimeClock(fake);
+        DateTimeOffset instant = new(2025, month, day, utcHour, minute, 0, TimeSpan.Zero);
+
+        DateTimeOffset result = time.ToScheduleDateTimeOffset(instant);
+
+        result.UtcDateTime.Should().Be(instant.UtcDateTime);
+        result.Offset.Should().Be(TimeSpan.FromHours(offsetHours));
+        result.DateTime.Should().Be(new DateTime(2025, month, day, wallHour, wallMinute, 0));
+    }
+
+    [Fact]
+    public void ToScheduleDateAndTimeOnly_UtcDateTimeAcrossMidnight_UsesScheduleDate ()
+    {
+        FakeTimeProvider fake = new();
+        fake.SetLocalTimeZone(TimeZoneInfo.CreateCustomTimeZone("Test -04", TimeSpan.FromHours(-4), null, null));
+        IPrimeTime time = new PrimeClock(fake);
+        DateTime instant = new(2025, 6, 1, 2, 30, 0, DateTimeKind.Utc);
+
+        time.ToScheduleDateOnly(instant).Should().Be(new DateOnly(2025, 5, 31));
+        time.ToScheduleTimeOnly(instant).Should().Be(new TimeOnly(22, 30));
+        time.ToScheduleDateOnly(new DateTimeOffset(instant)).Should().Be(new DateOnly(2025, 5, 31));
+        time.ToScheduleTimeOnly(new DateTimeOffset(instant)).Should().Be(new TimeOnly(22, 30));
+    }
+
     /// <summary>
     ///   Verifies schedule <see cref="DateTimeOffset"/> matches <see cref="TimeZoneInfo.ConvertTime(DateTimeOffset, TimeZoneInfo)"/>.
     /// </summary>

@@ -242,6 +242,107 @@ public class UsingReleaseNotesMarkdownAggregator
             }
         }
     }
+
+    /// <summary>
+    ///   Verifies exact version matching, newline normalization, and the next-version boundary.
+    /// </summary>
+    [Fact]
+    public void ExtractVersionSection_WithAdjacentVersions_ReturnsOnlyExactRequestedSection ()
+    {
+        const string Content = "## Version 1.2.30\r\n- wrong\r## Version 1.2.3  \r\n### Added\r- right\r## Version 1.2.2\n- old";
+
+        string section = ReleaseNotesMarkdownAggregator.ExtractVersionSection(Content, "1.2.3", "Test.Package", "notes.md");
+
+        section.Should().Be("## Version 1.2.3  \n### Added\n- right");
+    }
+
+    /// <summary>
+    ///   Verifies custom sources are rendered in order with only their requested version sections.
+    /// </summary>
+    [Fact]
+    public void Aggregator_WithConfiguredSources_RendersRequestedSectionsInSourceOrder ()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), $"primetime-release-notes-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            File.WriteAllText(Path.Combine(directory, "first.md"), "## Version 1.0\n- first\n## Version 0.9\n- old");
+            File.WriteAllText(Path.Combine(directory, "second.md"), "## Version 1.0\n- second");
+            IReadOnlyList<PackageReleaseNotesSource> sources =
+            [
+                new("Second.Package", "second.md"),
+                new("First.Package", "first.md")
+            ];
+
+            string document = ReleaseNotesMarkdownAggregator.BuildAggregatedReleaseNotesDocument(directory, "1.0", sources);
+
+            string expected = string.Join(Environment.NewLine,
+                "# KZDev PrimeTime 1.0", "",
+                "Aggregated per-package release notes for this version (source: `Source/Docs/Notes/*.release-notes.md`).", "",
+                "## Second.Package", "", "## Version 1.0\n- second", "",
+                "## First.Package", "", "## Version 1.0\n- first");
+            document.Should().Be(expected);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    /// <summary>
+    ///   Verifies missing files identify the offending package and path.
+    /// </summary>
+    [Fact]
+    public void Validator_WhenConfiguredFileMissing_ReportsPackageAndPath ()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), $"primetime-release-notes-test-{Guid.NewGuid():N}");
+        string path = Path.Combine(directory, "missing.md");
+        IReadOnlyList<PackageReleaseNotesSource> sources = [new("Missing.Package", "missing.md")];
+
+        Action act = () => ReleaseNotesMarkdownAggregator.ValidateReleaseNotesForVersion(directory, "1.0", sources);
+
+        act.Should().Throw<ReleaseNotesAggregationException>()
+            .WithMessage($"*Missing.Package*{path}*");
+    }
+
+    /// <summary>
+    ///   Verifies whitespace-only versions are rejected even when there are no configured sources.
+    /// </summary>
+    [Fact]
+    public void Validator_WhenVersionWhitespace_Throws ()
+    {
+        Action act = () => ReleaseNotesMarkdownAggregator.ValidateReleaseNotesForVersion(RepositoryRootPath, "  ", []);
+
+        act.Should().Throw<ReleaseNotesAggregationException>().WithMessage("Version is required.");
+    }
+
+    /// <summary>
+    ///   Verifies version metadata is read from the expected file and missing elements are reported.
+    /// </summary>
+    [Fact]
+    public void RepositoryVersionReader_WithFixture_ReadsVersionAndRejectsMissingElement ()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), $"primetime-version-test-{Guid.NewGuid():N}");
+        string sourceDirectory = Path.Combine(directory, "Source", "Src");
+        Directory.CreateDirectory(sourceDirectory);
+        try
+        {
+            string propsPath = Path.Combine(sourceDirectory, "Directory.Build.props");
+            Action missingFile = () => RepositoryVersionReader.ReadVersionFromSrcDirectoryBuildProps(directory);
+            missingFile.Should().Throw<ReleaseNotesAggregationException>().WithMessage("*Could not find*");
+
+            File.WriteAllText(propsPath, "<Project><Version> 1.2.3-preview.1 </Version></Project>");
+            RepositoryVersionReader.ReadVersionFromSrcDirectoryBuildProps(directory).Should().Be("1.2.3-preview.1");
+
+            File.WriteAllText(propsPath, "<Project><Version> </Version></Project>");
+            Action missingVersion = () => RepositoryVersionReader.ReadVersionFromSrcDirectoryBuildProps(directory);
+            missingVersion.Should().Throw<ReleaseNotesAggregationException>().WithMessage("*No <Version> element found*");
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
 }
 //################################################################################
 #endif

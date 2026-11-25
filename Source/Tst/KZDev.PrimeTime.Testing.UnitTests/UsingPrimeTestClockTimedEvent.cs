@@ -95,6 +95,49 @@ public class UsingPrimeTestClockTimedEvent : UnitTestBase
 
     #endregion ClockTime
 
+    //----------------------------------------------------------------------------
+    /// <summary>
+    ///   Verifies that started and stopped events preserve the instant and configured rate in both representations.
+    /// </summary>
+    [Fact]
+    public void StartedAndStoppedEvents_WithFractionalValues_ExposeEquivalentPayloads ()
+    {
+        Instant instant = Instant.FromUtc(2024, 6, 1, 12, 0, 0) + Duration.FromTicks(1234567);
+        Duration rate = Duration.FromTicks(12345678);
+        PrimeTestClockTimedEvent[] events =
+        [
+            new PrimeTestClockStartedEvent(instant, rate),
+            new PrimeTestClockStoppedEvent(instant, rate)
+        ];
+
+        foreach (PrimeTestClockTimedEvent clockEvent in events)
+        {
+            clockEvent.ClockInstant.Should().Be(instant);
+            clockEvent.ClockTime.Should().Be(new DateTimeOffset(2024, 6, 1, 12, 0, 0, TimeSpan.Zero).AddTicks(1234567));
+            clockEvent.ClockTime.Offset.Should().Be(TimeSpan.Zero);
+            clockEvent.RunRateDuration.Should().Be(rate);
+            clockEvent.RunRateTimeSpan.Should().Be(TimeSpan.FromTicks(12345678));
+        }
+
+        events[0].EventType.Should().Be(PrimeTestClockEventType.ClockStarted);
+        events[1].EventType.Should().Be(PrimeTestClockEventType.ClockStopped);
+    }
+    //----------------------------------------------------------------------------
+
+    //----------------------------------------------------------------------------
+    /// <summary>
+    ///   Verifies that a stopped event can represent an unspecified previous rate.
+    /// </summary>
+    [Fact]
+    public void StoppedEvent_WithNullRunRate_ExposesNullRateProperties ()
+    {
+        PrimeTestClockStoppedEvent clockEvent = new(Instant.FromUtc(2024, 1, 1, 0, 0), null);
+
+        clockEvent.RunRateDuration.Should().BeNull();
+        clockEvent.RunRateTimeSpan.Should().BeNull();
+    }
+    //----------------------------------------------------------------------------
+
     #region Run rate when stopped
 
     //----------------------------------------------------------------------------

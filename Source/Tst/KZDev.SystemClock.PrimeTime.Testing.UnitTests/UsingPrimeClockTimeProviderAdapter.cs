@@ -137,6 +137,22 @@ public class UsingPrimeClockTimeProviderAdapter : UnitTestBase
 
     #region CreateTimer driven by test clock
 
+    [Fact]
+    public void CreateTimer_PassesStateToCallbackAtDueTime ()
+    {
+        IPrimeTestClock clock = new PrimeTestClock(new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        TimeProvider provider = clock.ToTimeProvider();
+        object state = new();
+        object? received = null;
+        using ITimer timer = provider.CreateTimer(value => received = value, state,
+            TimeSpan.FromMinutes(5), Timeout.InfiniteTimeSpan);
+
+        clock.Advance(TimeSpan.FromMinutes(4));
+        received.Should().BeNull();
+        clock.Advance(TimeSpan.FromMinutes(1));
+        received.Should().BeSameAs(state);
+    }
+
     /// <summary>
     ///   Verifies that <see cref="TimeProvider.CreateTimer(TimerCallback, object?, TimeSpan, TimeSpan)"/>
     ///   throws <see cref="ArgumentNullException"/> when the callback is null.

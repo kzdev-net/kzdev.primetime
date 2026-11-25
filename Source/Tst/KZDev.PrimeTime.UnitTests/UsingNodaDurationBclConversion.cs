@@ -175,5 +175,29 @@ public sealed class UsingNodaDurationBclConversion
         NodaDurationBclConversion.ToTimeSpanForTimerInterval(atCap).Should().Be(TimeSpan.MaxValue);
     }
     //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies that a duration immediately below the cancellation timer limit is not rounded up to the cap.
+    /// </summary>
+    [Fact]
+    public void ToTimeSpanForCancellationToken_WhenOneTickBelowCap_ReturnsEquivalentTimeSpan ()
+    {
+        TimeSpan expected = TimeSpan.FromMilliseconds(int.MaxValue) - TimeSpan.FromTicks(1);
+
+        NodaDurationBclConversion.ToTimeSpanForCancellationToken(Duration.FromTimeSpan(expected)).Should().Be(expected);
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies that a timer interval immediately below the maximum is preserved.
+    /// </summary>
+    [Fact]
+    public void ToTimeSpanForTimerInterval_WhenOneTickBelowTimeSpanMax_ReturnsEquivalentTimeSpan ()
+    {
+        TimeSpan expected = TimeSpan.MaxValue - TimeSpan.FromTicks(1);
+
+        NodaDurationBclConversion.ToTimeSpanForTimerInterval(Duration.FromTimeSpan(expected)).Should().Be(expected);
+    }
+    //----------------------------------------------------------------------------
 }
 //################################################################################

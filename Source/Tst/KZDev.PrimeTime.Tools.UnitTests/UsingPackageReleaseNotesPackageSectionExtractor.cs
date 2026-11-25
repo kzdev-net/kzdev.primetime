@@ -307,6 +307,51 @@ public class UsingPackageReleaseNotesPackageSectionExtractor
     }
 
     /// <summary>
+    ///   Verifies package extraction stops at the next category and normalizes mixed line endings.
+    /// </summary>
+    [Fact]
+    public void ExtractPackageSectionMarkdown_WhenAnotherCategoryFollows_StopsAtHeading ()
+    {
+        const string Content = "## Version 1.0 \r\n### Added\r### Changed\n### Fixed\r\n### Notes\n### Package\r\n\r\n- **first**\r- second\n### Other\n- excluded";
+        string releaseNotesPath = WriteTemporaryReleaseNotesFile(Content);
+
+        try
+        {
+            string markdown = PackageReleaseNotesPackageSectionExtractor.ExtractPackageSectionMarkdown(
+                releaseNotesPath, "1.0", PackageId);
+
+            markdown.Should().Be("- **first**\n- second");
+        }
+        finally
+        {
+            DeleteTemporaryReleaseNotesFile(releaseNotesPath);
+        }
+    }
+
+    /// <summary>
+    ///   Verifies headings in another version cannot satisfy the requested version's requirements.
+    /// </summary>
+    [Fact]
+    public void ExtractPackageSectionMarkdown_WhenHeadingExistsOnlyInNextVersion_ReportsMissingHeading ()
+    {
+        string content = ValidReleaseNotesFixtureContent.Replace("\r\n", "\n")
+            .Replace("### Fixed\n- fixed item", "- no fixed heading");
+        string releaseNotesPath = WriteTemporaryReleaseNotesFile(content);
+
+        try
+        {
+            Action act = () => PackageReleaseNotesPackageSectionExtractor.ExtractPackageSectionMarkdown(
+                releaseNotesPath, "1.2.3", PackageId);
+
+            act.Should().Throw<InvalidOperationException>().WithMessage("*missing required heading '### Fixed'*");
+        }
+        finally
+        {
+            DeleteTemporaryReleaseNotesFile(releaseNotesPath);
+        }
+    }
+
+    /// <summary>
     ///   Writes fixture content to a temporary release-notes file and returns its full path.
     /// </summary>
     /// <param name="fileContent">
