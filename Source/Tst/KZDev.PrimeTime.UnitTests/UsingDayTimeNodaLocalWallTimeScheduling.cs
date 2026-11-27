@@ -224,6 +224,57 @@ public class UsingDayTimeNodaLocalWallTimeScheduling : UnitTestBase
     }
 
     /// <summary>
+    ///   Verifies <see cref="DayTimeNodaLocalWallTimeScheduling.GetDelayUntilNextLocalDayTime"/> throws
+    ///   <see cref="ArgumentNullException"/> when <c>zone</c> is null.
+    /// </summary>
+    [Fact]
+    public void GetDelayUntilNextLocalDayTime_NullZone_ThrowsArgumentNullException ()
+    {
+        Action act = () => DayTimeNodaLocalWallTimeScheduling.GetDelayUntilNextLocalDayTime(
+            Instant.FromUtc(2025, 1, 1, 12, 0, 0), null!, new LocalTime(8, 0, 0),
+            SkippedTimeBehavior.RunAfter, DuplicateTimeBehavior.RunLast);
+        act.Should().Throw<ArgumentNullException>().WithParameterName("zone");
+    }
+
+    /// <summary>
+    ///   Verifies that when <c>scheduleNow</c> equals today&apos;s resolved fire instant, delay rolls forward to the
+    ///   next calendar day occurrence (not <see cref="Duration.Zero"/>).
+    /// </summary>
+    [Fact]
+    public void GetDelayUntilNextLocalDayTime_ScheduleNowEqualsFireInstant_RollsForwardToNextDay ()
+    {
+        DateTimeZone zone = BclDateTimeZone.FromTimeZoneInfo(CreateUsEasternStyleZone());
+        LocalTime target = new(8, 0, 0);
+        LocalDate date = new(2025, 6, 1);
+        DayTimeNodaLocalWallTimeScheduling.TryGetLocalDayTimeFireInstantForDate(date, target, zone,
+            SkippedTimeBehavior.RunAfter, DuplicateTimeBehavior.RunLast, out Instant fireInstant).Should().BeTrue();
+        Duration delay = DayTimeNodaLocalWallTimeScheduling.GetDelayUntilNextLocalDayTime(fireInstant, zone, target,
+            SkippedTimeBehavior.RunAfter, DuplicateTimeBehavior.RunLast);
+        DayTimeNodaLocalWallTimeScheduling.TryGetLocalDayTimeFireInstantForDate(date.PlusDays(1), target, zone,
+            SkippedTimeBehavior.RunAfter, DuplicateTimeBehavior.RunLast, out Instant expectedNext).Should().BeTrue();
+        delay.Should().Be(expectedNext - fireInstant);
+        delay.Should().NotBe(Duration.Zero);
+        delay.Should().Be(Duration.FromDays(1));
+        (fireInstant + delay).Should().Be(expectedNext);
+    }
+
+    /// <summary>
+    ///   Verifies spring-gap <see cref="SkippedTimeBehavior.Skip"/> leaves <c>fireInstant</c> at default when
+    ///   unresolved for that calendar date.
+    /// </summary>
+    [Fact]
+    public void TryGetLocalDayTimeFireInstantForDate_SpringGap_Skip_ReturnsFalseWithDefaultInstant ()
+    {
+        DateTimeZone zone = BclDateTimeZone.FromTimeZoneInfo(CreateUsEasternStyleZone());
+        LocalDate date = new(2025, 3, 9);
+        LocalTime target = new(2, 30, 0);
+        bool resolved = DayTimeNodaLocalWallTimeScheduling.TryGetLocalDayTimeFireInstantForDate(date, target, zone,
+            SkippedTimeBehavior.Skip, DuplicateTimeBehavior.RunLast, out Instant fireInstant);
+        resolved.Should().BeFalse();
+        fireInstant.Should().Be(default);
+    }
+
+    /// <summary>
     ///   Creates <see cref="DayTimeTimerOptions"/> with <see cref="ConcurrentTriggerProcessing.RunConcurrently"/>
     ///   and the given skipped/duplicate policies.
     /// </summary>

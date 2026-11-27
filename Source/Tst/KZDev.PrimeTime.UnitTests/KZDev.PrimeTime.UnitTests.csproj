@@ -38,6 +38,7 @@
     <ItemGroup Condition="'$(TargetFramework)' == 'net481'">
         <Compile Remove="UsingIPrimeClockDayTimeTimers.cs" />
         <Compile Remove="UsingDayTimeNodaLocalWallTimeScheduling.cs" />
+        <Compile Remove="UsingDayTimeBclLocalWallTimeScheduling.cs" />
         <Compile Remove="UsingPrimeTimeScheduleZoneExtensions.NetCore.cs" />
         <Compile Remove="UsingPrimeTimeOfDayConversion.NetCore.cs" />
     </ItemGroup>
