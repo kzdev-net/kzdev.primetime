@@ -207,6 +207,75 @@ public sealed class UsingPrimeTimeScheduleZoneExtensions
     }
 
     /// <summary>
+    ///   Verifies <see cref="PrimeTimeScheduleZoneExtensions.ToScheduleLocalDate(IPrimeTime, ZonedDateTime)"/> matches
+    ///   the Instant overload when the zoned value is from a different zone with the same instant.
+    /// </summary>
+    [Fact]
+    public void ZonedDateTime_ToScheduleLocalDate_MatchesInstantOverload ()
+    {
+        Instant instant = Instant.FromUtc(2025, 6, 1, 4, 30, 0);
+        DateTimeZone scheduleZone = DateTimeZoneProviders.Tzdb["America/New_York"];
+        IPrimeTime time = new PrimeTestClock(instant, scheduleZone);
+        ZonedDateTime tokyoZoned = instant.InZone(DateTimeZoneProviders.Tzdb["Asia/Tokyo"]);
+        LocalDate fromInstant = time.ToScheduleLocalDate(instant);
+        LocalDate fromZoned = time.ToScheduleLocalDate(tokyoZoned);
+        fromZoned.Should().Be(fromInstant);
+        fromZoned.Should().Be(instant.InZone(scheduleZone).Date);
+    }
+
+    /// <summary>
+    ///   Verifies <see cref="PrimeTimeScheduleZoneExtensions.ToScheduleLocalTime(IPrimeTime, ZonedDateTime)"/> matches
+    ///   the Instant overload when the zoned value is from a different zone with the same instant.
+    /// </summary>
+    [Fact]
+    public void ZonedDateTime_ToScheduleLocalTime_MatchesInstantOverload ()
+    {
+        Instant instant = Instant.FromUtc(2025, 6, 1, 4, 30, 0);
+        DateTimeZone scheduleZone = DateTimeZoneProviders.Tzdb["America/New_York"];
+        IPrimeTime time = new PrimeTestClock(instant, scheduleZone);
+        ZonedDateTime tokyoZoned = instant.InZone(DateTimeZoneProviders.Tzdb["Asia/Tokyo"]);
+        LocalTime fromInstant = time.ToScheduleLocalTime(instant);
+        LocalTime fromZoned = time.ToScheduleLocalTime(tokyoZoned);
+        fromZoned.Should().Be(fromInstant);
+        fromZoned.Should().Be(instant.InZone(scheduleZone).TimeOfDay);
+    }
+
+    /// <summary>
+    ///   Verifies <see cref="PrimeTimeScheduleZoneExtensions.ToScheduleDateTimeOffset(IPrimeTime, ZonedDateTime)"/> matches
+    ///   the Instant overload when the zoned value is from a different zone with the same instant.
+    /// </summary>
+    [Fact]
+    public void ZonedDateTime_ToScheduleDateTimeOffset_MatchesInstantOverload ()
+    {
+        Instant instant = Instant.FromUtc(2025, 6, 1, 16, 0, 0);
+        DateTimeZone scheduleZone = DateTimeZoneProviders.Tzdb["America/New_York"];
+        IPrimeTime time = new PrimeTestClock(instant, scheduleZone);
+        ZonedDateTime tokyoZoned = instant.InZone(DateTimeZoneProviders.Tzdb["Asia/Tokyo"]);
+        DateTimeOffset fromInstant = time.ToScheduleDateTimeOffset(instant);
+        DateTimeOffset fromZoned = time.ToScheduleDateTimeOffset(tokyoZoned);
+        fromZoned.Should().Be(fromInstant);
+        fromZoned.Should().Be(instant.InZone(scheduleZone).ToDateTimeOffset());
+    }
+
+    /// <summary>
+    ///   Verifies <see cref="PrimeTimeScheduleZoneExtensions.ToScheduleLocalWallDateTime(IPrimeTime, ZonedDateTime)"/> matches
+    ///   the Instant overload when the zoned value is from a different zone with the same instant.
+    /// </summary>
+    [Fact]
+    public void ZonedDateTime_ToScheduleLocalWallDateTime_MatchesInstantOverload ()
+    {
+        Instant instant = Instant.FromUtc(2025, 6, 1, 4, 30, 0);
+        DateTimeZone scheduleZone = DateTimeZoneProviders.Tzdb["America/New_York"];
+        IPrimeTime time = new PrimeTestClock(instant, scheduleZone);
+        ZonedDateTime tokyoZoned = instant.InZone(DateTimeZoneProviders.Tzdb["Asia/Tokyo"]);
+        DateTime fromInstant = time.ToScheduleLocalWallDateTime(instant);
+        DateTime fromZoned = time.ToScheduleLocalWallDateTime(tokyoZoned);
+        fromZoned.Should().Be(fromInstant);
+        fromZoned.Should().Be(instant.InZone(scheduleZone).LocalDateTime.ToDateTimeUnspecified());
+        fromZoned.Kind.Should().Be(DateTimeKind.Unspecified);
+    }
+
+    /// <summary>
     ///   Verifies a non-clock <see cref="IPrimeTime"/> throws <see cref="ArgumentException"/>.
     /// </summary>
     [Fact]

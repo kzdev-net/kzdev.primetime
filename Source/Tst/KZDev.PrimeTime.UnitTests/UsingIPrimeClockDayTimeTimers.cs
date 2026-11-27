@@ -10,6 +10,7 @@ using KZDev.PrimeTime.Testing;
 using KZDev.PrimeTime.Tests;
 
 using NodaTime;
+using NodaTime.Testing;
 
 namespace KZDev.PrimeTime.UnitTests;
 
@@ -202,6 +203,71 @@ public class UsingIPrimeClockDayTimeTimers : UnitTestBase
         timer.IsLocalTimeRepresentation.Should().BeTrue();
     }
     //----------------------------------------------------------------------------
+
+#if NET
+    /// <summary>
+    ///   Verifies <see cref="IPrimeClock.RegisterAsyncTimeOfDay(UtcTimeOfDay, ...)"/> schedules on the UTC calendar
+    ///   even when the clock's local zone is non-UTC (pressures <c>utcTimeOfDaySchedule: true</c>).
+    /// </summary>
+    [Fact]
+    public void RegisterAsyncTimeOfDay_UtcTimeOfDay_NonUtcLocalZone_SchedulesOnUtcCalendar ()
+    {
+        Instant utcNow = Instant.FromUtc(2025, 6, 15, 12, 0, 0);
+        DateTimeZone localZone = DateTimeZone.ForOffset(Offset.FromHours(3));
+        FakeClock fake = new(utcNow);
+        IPrimeClock clock = new PrimeClock(fake, localZone);
+        UtcTimeOfDay target = new(new TimeOnly(18, 0, 0));
+        int fireCount = 0;
+
+        using IClockDayTimeTimer timer = clock.RegisterAsyncTimeOfDay(target, (_, _) =>
+        {
+            Interlocked.Increment(ref fireCount);
+            return default;
+        }, cancellationToken: TestContext.Current.CancellationToken);
+
+        timer.IsLocalTimeRepresentation.Should().BeFalse();
+        long expectedUtcMs = (long)Duration.FromHours(6).TotalMilliseconds;
+        long localWallMs = (long)Duration.FromHours(3).TotalMilliseconds;
+        timer.TimeUntilNextCallback.Should()
+            .BeInRange(expectedUtcMs - VirtualClockTimerAssertionToleranceMilliseconds,
+                expectedUtcMs + VirtualClockTimerAssertionToleranceMilliseconds);
+        timer.TimeUntilNextCallback.Should()
+            .NotBeInRange(localWallMs - VirtualClockTimerAssertionToleranceMilliseconds,
+                localWallMs + VirtualClockTimerAssertionToleranceMilliseconds);
+        fireCount.Should().Be(0);
+    }
+
+    /// <summary>
+    ///   Verifies <see cref="IPrimeClock.RegisterAsyncTimeOfDay(UtcTimeOfDay, ...)"/> fires when virtual time
+    ///   reaches the UTC target on a clock whose local zone is non-UTC.
+    /// </summary>
+    [Fact]
+    public void RegisterAsyncTimeOfDay_UtcTimeOfDay_WhenAdvanceReachesUtcTarget_CallbackFires ()
+    {
+        Instant initial = Instant.FromUtc(2025, 6, 15, 10, 0, 0);
+        DateTimeZone localZone = DateTimeZone.ForOffset(Offset.FromHours(-5));
+        IPrimeTestClock clock = new PrimeTestClock(initial, localZone);
+        Duration lead = Duration.FromMilliseconds(120);
+        LocalTime utcLocalTime = (initial + lead).InUtc().TimeOfDay;
+        TimeOnly utcTarget = new(utcLocalTime.Hour, utcLocalTime.Minute, utcLocalTime.Second,
+            utcLocalTime.Millisecond);
+        int fireCount = 0;
+
+        using IClockDayTimeTimer timer = clock.RegisterAsyncTimeOfDay(new UtcTimeOfDay(utcTarget), (_, _) =>
+        {
+            Interlocked.Increment(ref fireCount);
+            return default;
+        }, cancellationToken: TestContext.Current.CancellationToken);
+
+        timer.IsLocalTimeRepresentation.Should().BeFalse();
+        clock.Advance(lead - Duration.FromMilliseconds(1));
+        fireCount.Should().Be(0);
+        clock.Advance(Duration.FromMilliseconds(1));
+        fireCount.Should().Be(1);
+        clock.Advance(Duration.FromMinutes(5));
+        fireCount.Should().Be(1);
+    }
+#endif
 
     #endregion Callback overloads (context, async)
 

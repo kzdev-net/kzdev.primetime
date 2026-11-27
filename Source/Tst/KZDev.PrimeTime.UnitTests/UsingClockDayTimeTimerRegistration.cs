@@ -51,7 +51,8 @@ public class UsingClockDayTimeTimerRegistration : UnitTestBase
     }
 
     /// <summary>
-    ///   Verifies <see cref="IDayTimeTimer.ElapsedTime"/> is <c>0</c> while a synchronous callback is executing.
+    ///   Verifies <see cref="IDayTimeTimer.ElapsedTime"/> is <c>0</c> while a synchronous callback is executing,
+    ///   even after the virtual clock advances inside the callback (pressures <c>CallbacksRunning &gt; 0</c>).
     /// </summary>
     [Fact]
     public void RegisterTimeOfDay_Local_InsideSyncCallback_ElapsedTime_IsZero ()
@@ -60,19 +61,20 @@ public class UsingClockDayTimeTimerRegistration : UnitTestBase
         FakeClock fake = new(utcNow);
         IPrimeClock clock = new PrimeClock(fake, DateTimeZone.Utc);
         LocalTime target = new(18, 0, 0);
-        long observedInsideCallback = -2;
+        long observedElapsedInsideCallback = -2;
         using IClockDayTimeTimer registration = clock.RegisterTimeOfDay(target,
             context =>
             {
                 IClockDayTimeTimer dayTimer = (IClockDayTimeTimer)context.Registration;
-                observedInsideCallback = dayTimer.ElapsedTime;
+                fake.Advance(Duration.FromMilliseconds(250));
+                observedElapsedInsideCallback = dayTimer.ElapsedTime;
             },
             TestContext.Current.CancellationToken);
         MethodInfo onTimerTick = ClockTimerRegistrationTestReflection.GetDayTimeOnTimerTickMethod(
             typeof(ClockDayTimeTimerRegistration));
         fake.Advance(Duration.FromHours(8));
         onTimerTick.Invoke(registration, [null]);
-        observedInsideCallback.Should().Be(0L);
+        observedElapsedInsideCallback.Should().Be(0L);
     }
 
     /// <summary>
@@ -203,7 +205,7 @@ public class UsingClockDayTimeTimerRegistration : UnitTestBase
     /// <summary>
     ///   Verifies a UTC day-time registration that receives a timer tick slightly before today's nominal fire, while
     ///   the callback start is recorded in the same engine pass, rolls the next schedule to the next UTC calendar day
-    ///   instead of re-arming the same date with a tiny delay.
+    ///   instead of re-arming the same date with a tiny delay (exact next-UTC-day delay).
     /// </summary>
     [Fact]
     public void UtcSchedule_EarlyTickSameEnginePass_TimeUntilNext_SkipsToNextUtcDay ()
@@ -223,10 +225,11 @@ public class UsingClockDayTimeTimerRegistration : UnitTestBase
         MethodInfo onTimerTick = ClockTimerRegistrationTestReflection.GetDayTimeOnTimerTickMethod(
             typeof(ClockDayTimeTimerRegistration));
         onTimerTick.Invoke(registration, [null]);
-        long msUntilNext = registration.TimeUntilNextCallback;
-        long minOneDayLessSkew = (long)Duration.FromHours(23).TotalMilliseconds;
-        long maxOneDayPlusSkew = (long)Duration.FromHours(25).TotalMilliseconds;
-        msUntilNext.Should().BeInRange(minOneDayLessSkew, maxOneDayPlusSkew);
+        Instant nextExpected = Instant.FromUtc(2025, 6, 16, 12, 0, 0);
+        long expectedMs = (long)(nextExpected - utcNow).TotalMilliseconds;
+        registration.TimeUntilNextCallback.Should()
+            .BeInRange(expectedMs - VirtualClockTimerAssertionToleranceMilliseconds,
+                expectedMs + VirtualClockTimerAssertionToleranceMilliseconds);
     }
 
     /// <summary>
@@ -250,7 +253,8 @@ public class UsingClockDayTimeTimerRegistration : UnitTestBase
     }
 
     /// <summary>
-    ///   Verifies <see cref="IDayTimeTimer.ElapsedTime"/> is <c>0</c> inside a synchronous UTC-scheduled callback tick.
+    ///   Verifies <see cref="IDayTimeTimer.ElapsedTime"/> is <c>0</c> inside a synchronous UTC-scheduled callback
+    ///   tick even after the virtual clock advances (pressures <c>CallbacksRunning &gt; 0</c>).
     /// </summary>
     [Fact]
     public void UtcSchedule_InsideSyncCallback_ElapsedTime_IsZero ()
@@ -258,7 +262,7 @@ public class UsingClockDayTimeTimerRegistration : UnitTestBase
         Instant utcNow = Instant.FromUtc(2025, 6, 15, 10, 0, 0);
         FakeClock fake = new(utcNow);
         IPrimeClock clock = new PrimeClock(fake, DateTimeZone.Utc);
-        long observedInsideCallback = -2;
+        long observedElapsedInsideCallback = -2;
         using IClockDayTimeTimer registration = new ClockDayTimeTimerRegistration(clock,
             utcTimeOfDaySchedule: true,
             new LocalTime(18, 0, 0),
@@ -266,7 +270,8 @@ public class UsingClockDayTimeTimerRegistration : UnitTestBase
             (Action<ClockTimerCallbackContext>)(context =>
             {
                 IClockDayTimeTimer dayTimer = (IClockDayTimeTimer)context.Registration;
-                observedInsideCallback = dayTimer.ElapsedTime;
+                fake.Advance(Duration.FromMilliseconds(250));
+                observedElapsedInsideCallback = dayTimer.ElapsedTime;
             }),
             null,
             null,
@@ -275,7 +280,7 @@ public class UsingClockDayTimeTimerRegistration : UnitTestBase
             typeof(ClockDayTimeTimerRegistration));
         fake.Advance(Duration.FromHours(8));
         onTimerTick.Invoke(registration, [null]);
-        observedInsideCallback.Should().Be(0L);
+        observedElapsedInsideCallback.Should().Be(0L);
     }
 
     /// <summary>
@@ -302,6 +307,31 @@ public class UsingClockDayTimeTimerRegistration : UnitTestBase
         onTimerTick.Invoke(registration, [null]);
         fake.Advance(Duration.FromMilliseconds(150));
         registration.ElapsedTime.Should().BeGreaterThanOrEqualTo(100L).And.BeLessThanOrEqualTo(300L);
+    }
+
+    /// <summary>
+    ///   Verifies <see cref="IDayTimeTimer.ElapsedTime"/> is <c>0</c> immediately after a UTC-scheduled sync callback
+    ///   when the virtual clock has not advanced (last callback start is not strictly before <c>now</c>).
+    /// </summary>
+    [Fact]
+    public void UtcSchedule_ImmediatelyAfterCallbackWithoutClockAdvance_ElapsedTime_IsZero ()
+    {
+        Instant utcNow = Instant.FromUtc(2025, 6, 15, 10, 0, 0);
+        FakeClock fake = new(utcNow);
+        IPrimeClock clock = new PrimeClock(fake, DateTimeZone.Utc);
+        using IClockDayTimeTimer registration = new ClockDayTimeTimerRegistration(clock,
+            utcTimeOfDaySchedule: true,
+            new LocalTime(18, 0, 0),
+            TimerCallbackKind.SimpleAction,
+            (Action)(static () => { }),
+            null,
+            null,
+            TestContext.Current.CancellationToken);
+        MethodInfo onTimerTick = ClockTimerRegistrationTestReflection.GetDayTimeOnTimerTickMethod(
+            typeof(ClockDayTimeTimerRegistration));
+        fake.Advance(Duration.FromHours(8));
+        onTimerTick.Invoke(registration, [null]);
+        registration.ElapsedTime.Should().Be(0L);
     }
 
     /// <summary>
@@ -494,6 +524,7 @@ public class UsingClockDayTimeTimerRegistration : UnitTestBase
         releaseFirstCallback.Set();
         SpinWait.SpinUntil(() => Volatile.Read(ref invokeCount) >= 2, ThreadSyncWaitMargin).Should().BeTrue();
         firstTickWork.Wait(ThreadSyncWaitMargin).Should().BeTrue();
+        Volatile.Read(ref invokeCount).Should().Be(2);
         callbackAssertions.ThrowIfRecorded();
         return;
 
@@ -548,6 +579,7 @@ public class UsingClockDayTimeTimerRegistration : UnitTestBase
         allowSecondTick.Set();
         SpinWait.SpinUntil(() => Volatile.Read(ref callCount) >= 2, ThreadSyncWaitMargin).Should().BeTrue();
         firstTickWork.Wait(ThreadSyncWaitMargin).Should().BeTrue();
+        Volatile.Read(ref callCount).Should().Be(2);
         callbackAssertions.ThrowIfRecorded();
         return;
 
@@ -606,6 +638,7 @@ public class UsingClockDayTimeTimerRegistration : UnitTestBase
         allowSecondTick.Set();
         SpinWait.SpinUntil(() => Volatile.Read(ref enteredCount) >= 2, ThreadSyncWaitMargin).Should().BeTrue();
         firstTickWork.Wait(ThreadSyncWaitMargin).Should().BeTrue();
+        Volatile.Read(ref enteredCount).Should().Be(2);
         callbackAssertions.ThrowIfRecorded();
         return;
 
@@ -623,8 +656,352 @@ public class UsingClockDayTimeTimerRegistration : UnitTestBase
         }
     }
 
+    /// <summary>
+    ///   Verifies Cancel while a SimpleAsync callback is incomplete suppresses further user invokes after completion.
+    /// </summary>
+    [Fact]
+    public void UtcSchedule_SimpleAsync_CancelWhileIncomplete_DoesNotInvokeFurther ()
+    {
+        Instant utcNow = Instant.FromUtc(2025, 6, 15, 10, 0, 0);
+        FakeClock fake = new(utcNow);
+        IPrimeClock clock = new PrimeClock(fake, DateTimeZone.Utc);
+        using ManualResetEventSlim enteredAsyncBody = new(false);
+        TaskCompletionSource<bool> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int invokeCount = 0;
+        Func<CancellationToken, ValueTask> run = async _ =>
+        {
+            Interlocked.Increment(ref invokeCount);
+            enteredAsyncBody.Set();
+            await completion.Task.ConfigureAwait(false);
+        };
+        using IClockDayTimeTimer registration = new ClockDayTimeTimerRegistration(clock,
+            utcTimeOfDaySchedule: true,
+            new LocalTime(18, 0, 0),
+            TimerCallbackKind.SimpleAsync,
+            run,
+            null,
+            null,
+            TestContext.Current.CancellationToken);
+        MethodInfo onTimerTick = ClockTimerRegistrationTestReflection.GetDayTimeOnTimerTickMethod(
+            typeof(ClockDayTimeTimerRegistration));
+        fake.Advance(Duration.FromHours(8));
+        Task firstTickWork = Task.Run(() => onTimerTick.Invoke(registration, [null]));
+        enteredAsyncBody.Wait(ThreadSyncWaitMargin, CancellationToken.None).Should().BeTrue();
+        registration.Cancel();
+        completion.SetResult(true);
+        firstTickWork.Wait(ThreadSyncWaitMargin).Should().BeTrue();
+        SpinWait.SpinUntil(() => !registration.CallbacksProcessing, ThreadSyncWaitMargin).Should().BeTrue();
+        onTimerTick.Invoke(registration, [null]);
+        Volatile.Read(ref invokeCount).Should().Be(1);
+        registration.State.Should().Be(TimerState.Cancelled);
+    }
+
+    /// <summary>
+    ///   Verifies Dispose while a ContextAsync callback is incomplete suppresses further user invokes after completion.
+    /// </summary>
+    [Fact]
+    public void UtcSchedule_ContextAsync_DisposeWhileIncomplete_DoesNotInvokeFurther ()
+    {
+        Instant utcNow = Instant.FromUtc(2025, 6, 15, 10, 0, 0);
+        FakeClock fake = new(utcNow);
+        IPrimeClock clock = new PrimeClock(fake, DateTimeZone.Utc);
+        using ManualResetEventSlim enteredAsyncBody = new(false);
+        TaskCompletionSource<bool> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int invokeCount = 0;
+        Func<ClockTimerCallbackContext, CancellationToken, ValueTask> run = async (_, _) =>
+        {
+            Interlocked.Increment(ref invokeCount);
+            enteredAsyncBody.Set();
+            await completion.Task.ConfigureAwait(false);
+        };
+        IClockDayTimeTimer registration = new ClockDayTimeTimerRegistration(clock,
+            utcTimeOfDaySchedule: true,
+            new LocalTime(18, 0, 0),
+            TimerCallbackKind.ContextAsync,
+            run,
+            null,
+            null,
+            TestContext.Current.CancellationToken);
+        MethodInfo onTimerTick = ClockTimerRegistrationTestReflection.GetDayTimeOnTimerTickMethod(
+            typeof(ClockDayTimeTimerRegistration));
+        fake.Advance(Duration.FromHours(8));
+        Task firstTickWork = Task.Run(() => onTimerTick.Invoke(registration, [null]));
+        enteredAsyncBody.Wait(ThreadSyncWaitMargin, CancellationToken.None).Should().BeTrue();
+        registration.Dispose();
+        completion.SetResult(true);
+        firstTickWork.Wait(ThreadSyncWaitMargin).Should().BeTrue();
+        SpinWait.SpinUntil(() => registration.State == TimerState.Disposed && !registration.CallbacksProcessing,
+            ThreadSyncWaitMargin).Should().BeTrue();
+        onTimerTick.Invoke(registration, [null]);
+        Volatile.Read(ref invokeCount).Should().Be(1);
+        registration.State.Should().Be(TimerState.Disposed);
+    }
+
+    /// <summary>
+    ///   Verifies Cancel while SimpleAsync sync-complete work is blocked with a pending sequential run suppresses
+    ///   the deferred second invoke after the first callback returns.
+    /// </summary>
+    [Fact]
+    public void UtcSchedule_SimpleAsync_CancelWithPendingSequential_DoesNotInvokeSecondTime ()
+    {
+        Instant utcNow = Instant.FromUtc(2025, 6, 15, 10, 0, 0);
+        FakeClock fake = new(utcNow);
+        IPrimeClock clock = new PrimeClock(fake, DateTimeZone.Utc);
+        DayTimeTimerOptions options = new()
+        {
+            ConcurrentTriggerProcessing = ConcurrentTriggerProcessing.RunSequentially
+        };
+        using CallbackAssertionCapture callbackAssertions = new();
+        using ManualResetEventSlim innerStarted = new(false);
+        using ManualResetEventSlim allowFirstComplete = new(false);
+        int callCount = 0;
+        Func<CancellationToken, ValueTask> run = _ =>
+        {
+            int n = Interlocked.Increment(ref callCount);
+            if (n != 1)
+            {
+                return default;
+            }
+
+            innerStarted.Set();
+            callbackAssertions.Record(() =>
+                allowFirstComplete.Wait(ThreadSyncWaitMargin, CancellationToken.None).Should().BeTrue());
+            return default;
+        };
+        using IClockDayTimeTimer registration = new ClockDayTimeTimerRegistration(clock,
+            utcTimeOfDaySchedule: true,
+            new LocalTime(18, 0, 0),
+            TimerCallbackKind.SimpleAsync,
+            run,
+            null,
+            options,
+            TestContext.Current.CancellationToken);
+        MethodInfo onTimerTick = ClockTimerRegistrationTestReflection.GetDayTimeOnTimerTickMethod(
+            typeof(ClockDayTimeTimerRegistration));
+        fake.Advance(Duration.FromHours(8));
+        Task firstTickWork = Task.Run(() => onTimerTick.Invoke(registration, [null]));
+        innerStarted.Wait(ThreadSyncWaitMargin, CancellationToken.None).Should().BeTrue();
+        onTimerTick.Invoke(registration, [null]);
+        registration.Cancel();
+        allowFirstComplete.Set();
+        firstTickWork.Wait(ThreadSyncWaitMargin).Should().BeTrue();
+        SpinWait.SpinUntil(() => !registration.CallbacksProcessing, ThreadSyncWaitMargin).Should().BeTrue();
+        Volatile.Read(ref callCount).Should().Be(1);
+        callbackAssertions.ThrowIfRecorded();
+    }
+
 #pragma warning restore xUnit1051
 #pragma warning restore xUnit1031
+
+    /// <summary>
+    ///   Verifies Local vs Utc day-time registrations against a FakeClock whose local zone is non-UTC use
+    ///   the matching schedule basis so <see cref="IDayTimeTimer.TimeUntilNextCallback"/> differs.
+    /// </summary>
+    [Fact]
+    public void LocalVsUtc_NonUtcZone_TimeUntilNextUsesMatchingBasis ()
+    {
+        Instant utcNow = Instant.FromUtc(2025, 6, 15, 12, 0, 0);
+        FakeClock fake = new(utcNow);
+        DateTimeZone localZone = DateTimeZone.ForOffset(Offset.FromHours(3));
+        IPrimeClock clock = new PrimeClock(fake, localZone);
+        LocalTime target = new(18, 0, 0);
+        using IClockDayTimeTimer utcRegistration = new ClockDayTimeTimerRegistration(clock,
+            utcTimeOfDaySchedule: true,
+            target,
+            TimerCallbackKind.SimpleAction,
+            (Action)(static () => { }),
+            null,
+            null,
+            TestContext.Current.CancellationToken);
+        using IClockDayTimeTimer localRegistration = new ClockDayTimeTimerRegistration(clock,
+            utcTimeOfDaySchedule: false,
+            target,
+            TimerCallbackKind.SimpleAction,
+            (Action)(static () => { }),
+            null,
+            null,
+            TestContext.Current.CancellationToken);
+        long expectedUtcMs = (long)Duration.FromHours(6).TotalMilliseconds;
+        long expectedLocalMs = (long)Duration.FromHours(3).TotalMilliseconds;
+        utcRegistration.TimeUntilNextCallback.Should()
+            .BeInRange(expectedUtcMs - VirtualClockTimerAssertionToleranceMilliseconds,
+                expectedUtcMs + VirtualClockTimerAssertionToleranceMilliseconds);
+        localRegistration.TimeUntilNextCallback.Should()
+            .BeInRange(expectedLocalMs - VirtualClockTimerAssertionToleranceMilliseconds,
+                expectedLocalMs + VirtualClockTimerAssertionToleranceMilliseconds);
+        utcRegistration.TimeUntilNextCallback.Should().BeGreaterThan(localRegistration.TimeUntilNextCallback);
+    }
+
+    /// <summary>
+    ///   Verifies <see cref="IClockTimer.Stop"/> then a further <c>OnTimerTick</c> does not invoke the user callback
+    ///   and leaves the registration disabled.
+    /// </summary>
+    [Fact]
+    public void UtcSchedule_StopThenOnTimerTick_DoesNotInvoke ()
+    {
+        Instant utcNow = Instant.FromUtc(2025, 6, 15, 10, 0, 0);
+        FakeClock fake = new(utcNow);
+        IPrimeClock clock = new PrimeClock(fake, DateTimeZone.Utc);
+        int invokeCount = 0;
+        using IClockDayTimeTimer registration = new ClockDayTimeTimerRegistration(clock,
+            utcTimeOfDaySchedule: true,
+            new LocalTime(18, 0, 0),
+            TimerCallbackKind.SimpleAction,
+            (Action)(() => Interlocked.Increment(ref invokeCount)),
+            null,
+            null,
+            TestContext.Current.CancellationToken);
+        registration.Stop().Should().BeTrue();
+        registration.State.Should().Be(TimerState.Disabled);
+        MethodInfo onTimerTick = ClockTimerRegistrationTestReflection.GetDayTimeOnTimerTickMethod(
+            typeof(ClockDayTimeTimerRegistration));
+        fake.Advance(Duration.FromHours(8));
+        onTimerTick.Invoke(registration, [null]);
+        Volatile.Read(ref invokeCount).Should().Be(0);
+        registration.State.Should().Be(TimerState.Disabled);
+    }
+
+    /// <summary>
+    ///   Verifies <see cref="IClockTimer.Cancel"/> then a further <c>OnTimerTick</c> does not invoke and
+    ///   <see cref="IClockDayTimeTimer.Start"/> returns <c>false</c>.
+    /// </summary>
+    [Fact]
+    public void UtcSchedule_CancelThenOnTimerTick_DoesNotInvokeAndStartReturnsFalse ()
+    {
+        Instant utcNow = Instant.FromUtc(2025, 6, 15, 10, 0, 0);
+        FakeClock fake = new(utcNow);
+        IPrimeClock clock = new PrimeClock(fake, DateTimeZone.Utc);
+        int invokeCount = 0;
+        using IClockDayTimeTimer registration = new ClockDayTimeTimerRegistration(clock,
+            utcTimeOfDaySchedule: true,
+            new LocalTime(18, 0, 0),
+            TimerCallbackKind.SimpleAction,
+            (Action)(() => Interlocked.Increment(ref invokeCount)),
+            null,
+            null,
+            TestContext.Current.CancellationToken);
+        registration.Cancel();
+        registration.State.Should().Be(TimerState.Cancelled);
+        MethodInfo onTimerTick = ClockTimerRegistrationTestReflection.GetDayTimeOnTimerTickMethod(
+            typeof(ClockDayTimeTimerRegistration));
+        fake.Advance(Duration.FromHours(8));
+        onTimerTick.Invoke(registration, [null]);
+        Volatile.Read(ref invokeCount).Should().Be(0);
+        registration.Start().Should().BeFalse();
+        registration.State.Should().Be(TimerState.Cancelled);
+    }
+
+    /// <summary>
+    ///   Verifies dispose then a further <c>OnTimerTick</c> does not invoke and
+    ///   <see cref="IClockDayTimeTimer.Change(LocalTime)"/> returns <c>false</c>.
+    /// </summary>
+    [Fact]
+    public void UtcSchedule_DisposeThenOnTimerTickAndChange_DoesNotInvokeAndChangeReturnsFalse ()
+    {
+        Instant utcNow = Instant.FromUtc(2025, 6, 15, 10, 0, 0);
+        FakeClock fake = new(utcNow);
+        IPrimeClock clock = new PrimeClock(fake, DateTimeZone.Utc);
+        int invokeCount = 0;
+        IClockDayTimeTimer registration = new ClockDayTimeTimerRegistration(clock,
+            utcTimeOfDaySchedule: true,
+            new LocalTime(18, 0, 0),
+            TimerCallbackKind.SimpleAction,
+            (Action)(() => Interlocked.Increment(ref invokeCount)),
+            null,
+            null,
+            TestContext.Current.CancellationToken);
+        registration.Dispose();
+        MethodInfo onTimerTick = ClockTimerRegistrationTestReflection.GetDayTimeOnTimerTickMethod(
+            typeof(ClockDayTimeTimerRegistration));
+        fake.Advance(Duration.FromHours(8));
+        onTimerTick.Invoke(registration, [null]);
+        Volatile.Read(ref invokeCount).Should().Be(0);
+        registration.Change(new LocalTime(19, 0, 0)).Should().BeFalse();
+    }
+
+    /// <summary>
+    ///   Verifies <see cref="IClockDayTimeTimer.Start"/> after dispose returns <c>false</c> (Disposed without Cancel).
+    /// </summary>
+    [Fact]
+    public void UtcSchedule_StartAfterDispose_ReturnsFalse ()
+    {
+        Instant utcNow = Instant.FromUtc(2025, 6, 15, 10, 0, 0);
+        FakeClock fake = new(utcNow);
+        IPrimeClock clock = new PrimeClock(fake, DateTimeZone.Utc);
+        IClockDayTimeTimer registration = new ClockDayTimeTimerRegistration(clock,
+            utcTimeOfDaySchedule: true,
+            new LocalTime(20, 0, 0),
+            TimerCallbackKind.SimpleAction,
+            (Action)(static () => { }),
+            null,
+            null,
+            TestContext.Current.CancellationToken);
+        registration.Dispose();
+        registration.Start().Should().BeFalse();
+        registration.State.Should().Be(TimerState.Disposed);
+    }
+
+    /// <summary>
+    ///   Verifies Change while Disabled updates the stored time of day without arming a fire until Start.
+    /// </summary>
+    [Fact]
+    public void UtcSchedule_ChangeWhileDisabled_UpdatesScheduleWithoutFiringUntilStart ()
+    {
+        Instant utcNow = Instant.FromUtc(2025, 6, 15, 10, 0, 0);
+        FakeClock fake = new(utcNow);
+        IPrimeClock clock = new PrimeClock(fake, DateTimeZone.Utc);
+        int invokeCount = 0;
+        using IClockDayTimeTimer registration = new ClockDayTimeTimerRegistration(clock,
+            utcTimeOfDaySchedule: true,
+            new LocalTime(18, 0, 0),
+            TimerCallbackKind.SimpleAction,
+            (Action)(() => Interlocked.Increment(ref invokeCount)),
+            null,
+            null,
+            TestContext.Current.CancellationToken);
+        registration.Stop().Should().BeTrue();
+        registration.Change(new LocalTime(15, 0, 0)).Should().BeTrue();
+        MethodInfo onTimerTick = ClockTimerRegistrationTestReflection.GetDayTimeOnTimerTickMethod(
+            typeof(ClockDayTimeTimerRegistration));
+        fake.Advance(Duration.FromHours(2));
+        onTimerTick.Invoke(registration, [null]);
+        Volatile.Read(ref invokeCount).Should().Be(0);
+        registration.Start().Should().BeTrue();
+        long expectedMs = (long)Duration.FromHours(3).TotalMilliseconds;
+        registration.TimeUntilNextCallback.Should()
+            .BeInRange(expectedMs - VirtualClockTimerAssertionToleranceMilliseconds,
+                expectedMs + VirtualClockTimerAssertionToleranceMilliseconds);
+    }
+
+    /// <summary>
+    ///   Verifies registering with <see cref="TimerCallbackExecutionContext.Unsafe"/> still invokes the user callback
+    ///   (FinishConstruction capture-context equality).
+    /// </summary>
+    [Fact]
+    public void Register_UnsafeCallbackExecutionContext_StillInvokes ()
+    {
+        Instant utcNow = Instant.FromUtc(2025, 6, 15, 10, 0, 0);
+        FakeClock fake = new(utcNow);
+        IPrimeClock clock = new PrimeClock(fake, DateTimeZone.Utc);
+        DayTimeTimerOptions options = new()
+        {
+            CallbackExecutionContext = TimerCallbackExecutionContext.Unsafe
+        };
+        using ManualResetEventSlim done = new(false);
+        using IClockDayTimeTimer registration = new ClockDayTimeTimerRegistration(clock,
+            utcTimeOfDaySchedule: true,
+            new LocalTime(18, 0, 0),
+            TimerCallbackKind.SimpleAction,
+            (Action)done.Set,
+            null,
+            options,
+            TestContext.Current.CancellationToken);
+        MethodInfo onTimerTick = ClockTimerRegistrationTestReflection.GetDayTimeOnTimerTickMethod(
+            typeof(ClockDayTimeTimerRegistration));
+        fake.Advance(Duration.FromHours(8));
+        onTimerTick.Invoke(registration, [null]);
+        done.Wait(ThreadSyncWaitMargin, TestContext.Current.CancellationToken).Should().BeTrue();
+    }
 
     /// <summary>
     ///   Verifies that <see cref="IClockDayTimeTimer.Start"/> after <see cref="IClockTimer.Stop"/> returns
@@ -726,6 +1103,66 @@ public class UsingClockDayTimeTimerRegistration : UnitTestBase
         changed.Should().BeTrue();
         long afterChange = registration.TimeUntilNextCallback;
         afterChange.Should().BeGreaterThan(beforeChange);
+    }
+
+    /// <summary>
+    ///   Verifies <see cref="IClockDayTimeTimer.Change(UtcTimeOfDay)"/> on a local registration returns
+    ///   <c>false</c> (schedule-basis mismatch).
+    /// </summary>
+    [Fact]
+    public void Change_UtcTimeOfDayOnLocalRegistration_ReturnsFalse ()
+    {
+        Instant utcNow = Instant.FromUtc(2025, 6, 15, 10, 0, 0);
+        IPrimeClock clock = new PrimeClock(new FakeClock(utcNow), DateTimeZone.Utc);
+        using IClockDayTimeTimer registration = clock.RegisterTimeOfDay(new LocalTimeOfDay(new TimeOnly(18, 0, 0)),
+            static _ => { },
+            TestContext.Current.CancellationToken);
+        registration.Change(new UtcTimeOfDay(new TimeOnly(19, 0, 0))).Should().BeFalse();
+        registration.State.Should().Be(TimerState.Active);
+    }
+
+    /// <summary>
+    ///   Verifies <see cref="IClockDayTimeTimer.Change(LocalTimeOfDay)"/> on a UTC registration returns
+    ///   <c>false</c> (schedule-basis mismatch).
+    /// </summary>
+    [Fact]
+    public void Change_LocalTimeOfDayOnUtcRegistration_ReturnsFalse ()
+    {
+        Instant utcNow = Instant.FromUtc(2025, 6, 15, 10, 0, 0);
+        IPrimeClock clock = new PrimeClock(new FakeClock(utcNow), DateTimeZone.Utc);
+        using IClockDayTimeTimer registration = clock.RegisterTimeOfDay(new UtcTimeOfDay(new TimeOnly(18, 0, 0)),
+            static _ => { },
+            TestContext.Current.CancellationToken);
+        registration.Change(new LocalTimeOfDay(new TimeOnly(19, 0, 0))).Should().BeFalse();
+        registration.State.Should().Be(TimerState.Active);
+    }
+
+    /// <summary>
+    ///   Verifies <see cref="IClockDayTimeTimer.Change(UtcTimeOfDay)"/> while Disabled updates the stored UTC
+    ///   time of day without firing until Start.
+    /// </summary>
+    [Fact]
+    public void UtcSchedule_ChangeUtcTimeOfDayWhileDisabled_UpdatesScheduleWithoutFiringUntilStart ()
+    {
+        Instant utcNow = Instant.FromUtc(2025, 6, 15, 10, 0, 0);
+        FakeClock fake = new(utcNow);
+        IPrimeClock clock = new PrimeClock(fake, DateTimeZone.Utc);
+        int invokeCount = 0;
+        using IClockDayTimeTimer registration = clock.RegisterTimeOfDay(new UtcTimeOfDay(new TimeOnly(18, 0, 0)),
+            () => Interlocked.Increment(ref invokeCount),
+            TestContext.Current.CancellationToken);
+        registration.Stop().Should().BeTrue();
+        registration.Change(new UtcTimeOfDay(new TimeOnly(15, 0, 0))).Should().BeTrue();
+        MethodInfo onTimerTick = ClockTimerRegistrationTestReflection.GetDayTimeOnTimerTickMethod(
+            typeof(ClockDayTimeTimerRegistration));
+        fake.Advance(Duration.FromHours(2));
+        onTimerTick.Invoke(registration, [null]);
+        Volatile.Read(ref invokeCount).Should().Be(0);
+        registration.Start().Should().BeTrue();
+        long expectedMs = (long)Duration.FromHours(3).TotalMilliseconds;
+        registration.TimeUntilNextCallback.Should()
+            .BeInRange(expectedMs - VirtualClockTimerAssertionToleranceMilliseconds,
+                expectedMs + VirtualClockTimerAssertionToleranceMilliseconds);
     }
 #endif
 }
