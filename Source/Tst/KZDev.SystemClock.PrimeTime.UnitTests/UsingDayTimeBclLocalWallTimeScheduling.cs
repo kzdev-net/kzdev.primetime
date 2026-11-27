@@ -70,7 +70,7 @@ public class UsingDayTimeBclLocalWallTimeScheduling : UnitTestBase
 
     /// <summary>
     ///   Verifies that <see cref="SkippedTimeBehavior.RunAfter"/> for a spring-gap target resolves to the first
-    ///   valid instant after the gap (3:00 AM daylight on the transition day).
+    ///   valid instant after the gap (3:00 AM daylight on the transition day), including offset.
     /// </summary>
     [Fact]
     public void GetDelayUntilNextLocalDayTime_SpringGap_RunAfter_ResolvesToInstantAfterGap ()
@@ -81,14 +81,32 @@ public class UsingDayTimeBclLocalWallTimeScheduling : UnitTestBase
         TimeSpan delay = DayTimeBclLocalWallTimeScheduling.GetDelayUntilNextLocalDayTime(now, zone, target,
             SkippedTimeBehavior.RunAfter, DuplicateTimeBehavior.RunLast);
         DateTimeOffset next = now + delay;
-        DateTimeOffset expected = new(2025, 3, 9, 7, 0, 0, TimeSpan.Zero);
-        next.Should().Be(expected);
+        DateTimeOffset expectedUtc = new(2025, 3, 9, 7, 0, 0, TimeSpan.Zero);
+        DateTimeOffset expectedLocal = new(2025, 3, 9, 3, 0, 0, TimeSpan.FromHours(-4));
+        next.Should().Be(expectedUtc);
+        next.Should().Be(expectedLocal);
         delay.Should().Be(TimeSpan.FromHours(1));
     }
 
     /// <summary>
-    ///   Verifies that <see cref="SkippedTimeBehavior.RunBefore"/> resolves to the last valid instant before the
-    ///   spring-forward gap when that instant is still in the future.
+    ///   Verifies <see cref="DayTimeBclLocalWallTimeScheduling.TryGetLocalDayTimeFireInstantForDate"/> for
+    ///   <see cref="SkippedTimeBehavior.RunAfter"/> returns the first valid post-gap wall time with daylight offset.
+    /// </summary>
+    [Fact]
+    public void TryGetLocalDayTimeFireInstantForDate_SpringGap_RunAfter_ResolvesToFirstValidAfterGap ()
+    {
+        TimeZoneInfo zone = CreateUsEasternStyleZone();
+        DateOnly date = new(2025, 3, 9);
+        TimeOnly target = new(2, 30, 0);
+        DayTimeBclLocalWallTimeScheduling.TryGetLocalDayTimeFireInstantForDate(date, target, zone,
+            SkippedTimeBehavior.RunAfter, DuplicateTimeBehavior.RunLast, out DateTimeOffset fireInstant)
+            .Should().BeTrue();
+        fireInstant.Should().Be(new DateTimeOffset(2025, 3, 9, 3, 0, 0, TimeSpan.FromHours(-4)));
+    }
+
+    /// <summary>
+    ///   Verifies that <see cref="SkippedTimeBehavior.RunBefore"/> resolves to the last valid tick before the
+    ///   spring-forward gap (01:59:59.9999999 standard offset) when that instant is still in the future.
     /// </summary>
     [Fact]
     public void GetDelayUntilNextLocalDayTime_SpringGap_RunBefore_ResolvesToInstantBeforeGap ()
@@ -99,13 +117,49 @@ public class UsingDayTimeBclLocalWallTimeScheduling : UnitTestBase
         TimeSpan delay = DayTimeBclLocalWallTimeScheduling.GetDelayUntilNextLocalDayTime(now, zone, target,
             SkippedTimeBehavior.RunBefore, DuplicateTimeBehavior.RunLast);
         DateTimeOffset next = now + delay;
-        next.UtcDateTime.Should().BeBefore(new DateTime(2025, 3, 9, 7, 0, 0, DateTimeKind.Utc));
-        TimeZoneInfo.ConvertTimeFromUtc(next.UtcDateTime, zone).Should().BeBefore(new DateTime(2025, 3, 9, 2, 0, 0));
+        DateTime lastValidLocalWall = new DateTime(2025, 3, 9, 2, 0, 0, DateTimeKind.Unspecified).AddTicks(-1);
+        DateTimeOffset expected = new(lastValidLocalWall, TimeSpan.FromHours(-5));
+        next.Should().Be(expected);
+        delay.Should().Be(expected - now);
+    }
+
+    /// <summary>
+    ///   Verifies <see cref="DayTimeBclLocalWallTimeScheduling.TryGetLocalDayTimeFireInstantForDate"/> for
+    ///   <see cref="SkippedTimeBehavior.RunBefore"/> returns the last valid pre-gap tick with standard offset.
+    /// </summary>
+    [Fact]
+    public void TryGetLocalDayTimeFireInstantForDate_SpringGap_RunBefore_ResolvesToLastValidTick ()
+    {
+        TimeZoneInfo zone = CreateUsEasternStyleZone();
+        DateOnly date = new(2025, 3, 9);
+        TimeOnly target = new(2, 30, 0);
+        DayTimeBclLocalWallTimeScheduling.TryGetLocalDayTimeFireInstantForDate(date, target, zone,
+            SkippedTimeBehavior.RunBefore, DuplicateTimeBehavior.RunLast, out DateTimeOffset fireInstant)
+            .Should().BeTrue();
+        DateTime lastValidLocalWall = new DateTime(2025, 3, 9, 2, 0, 0, DateTimeKind.Unspecified).AddTicks(-1);
+        fireInstant.Should().Be(new DateTimeOffset(lastValidLocalWall, TimeSpan.FromHours(-5)));
+    }
+
+    /// <summary>
+    ///   Verifies that a spring-forward gap wall time with <see cref="SkippedTimeBehavior.Skip"/> yields no fire
+    ///   instant for that calendar date (covers gap resolution returning <c>false</c>).
+    /// </summary>
+    [Fact]
+    public void TryGetLocalDayTimeFireInstantForDate_SpringGap_Skip_ReturnsFalse ()
+    {
+        TimeZoneInfo zone = CreateUsEasternStyleZone();
+        DateOnly date = new(2025, 3, 9);
+        TimeOnly target = new(2, 30, 0);
+        bool resolved = DayTimeBclLocalWallTimeScheduling.TryGetLocalDayTimeFireInstantForDate(date, target, zone,
+            SkippedTimeBehavior.Skip, DuplicateTimeBehavior.RunLast, out DateTimeOffset fireInstant);
+        resolved.Should().BeFalse();
+        fireInstant.Should().Be(default);
     }
 
     /// <summary>
     ///   Verifies ambiguous fall-back wall times: <see cref="DuplicateTimeBehavior.RunFirst"/> uses the earlier
-    ///   UTC instant and <see cref="DuplicateTimeBehavior.RunLast"/> uses the later UTC instant.
+    ///   UTC instant (daylight offset) and <see cref="DuplicateTimeBehavior.RunLast"/> uses the later UTC instant
+    ///   (standard offset), including full <see cref="DateTimeOffset"/> equality.
     /// </summary>
     [Fact]
     public void TryGetLocalDayTimeFireInstantForDate_FallBack_Ambiguous_RunFirstRunLast_OrderedByUtc ()
@@ -118,8 +172,54 @@ public class UsingDayTimeBclLocalWallTimeScheduling : UnitTestBase
         DayTimeBclLocalWallTimeScheduling.TryGetLocalDayTimeFireInstantForDate(date, target, zone,
             SkippedTimeBehavior.RunAfter, DuplicateTimeBehavior.RunLast, out DateTimeOffset lastRun).Should().BeTrue();
         firstRun.UtcDateTime.Should().BeBefore(lastRun.UtcDateTime);
+        firstRun.Should().Be(new DateTimeOffset(2025, 11, 2, 1, 30, 0, TimeSpan.FromHours(-4)));
+        lastRun.Should().Be(new DateTimeOffset(2025, 11, 2, 1, 30, 0, TimeSpan.FromHours(-5)));
         firstRun.UtcDateTime.Should().Be(new DateTime(2025, 11, 2, 5, 30, 0, DateTimeKind.Utc));
         lastRun.UtcDateTime.Should().Be(new DateTime(2025, 11, 2, 6, 30, 0, DateTimeKind.Utc));
+    }
+
+    /// <summary>
+    ///   Verifies <see cref="DayTimeBclLocalWallTimeScheduling.TryGetLocalDayTimeFireInstantForDate"/> throws
+    ///   <see cref="ArgumentNullException"/> when <c>zone</c> is null.
+    /// </summary>
+    [Fact]
+    public void TryGetLocalDayTimeFireInstantForDate_NullZone_ThrowsArgumentNullException ()
+    {
+        Action act = () => DayTimeBclLocalWallTimeScheduling.TryGetLocalDayTimeFireInstantForDate(
+            new DateOnly(2025, 1, 1), new TimeOnly(8, 0, 0), null!, SkippedTimeBehavior.RunAfter,
+            DuplicateTimeBehavior.RunLast, out DateTimeOffset _);
+        act.Should().Throw<ArgumentNullException>().WithParameterName("zone");
+    }
+
+    /// <summary>
+    ///   Verifies <see cref="DayTimeBclLocalWallTimeScheduling.GetDelayUntilNextLocalDayTime"/> throws
+    ///   <see cref="ArgumentNullException"/> when <c>zone</c> is null.
+    /// </summary>
+    [Fact]
+    public void GetDelayUntilNextLocalDayTime_NullZone_ThrowsArgumentNullException ()
+    {
+        Action act = () => DayTimeBclLocalWallTimeScheduling.GetDelayUntilNextLocalDayTime(
+            new DateTimeOffset(2025, 1, 1, 12, 0, 0, TimeSpan.Zero), null!, new TimeOnly(8, 0, 0),
+            SkippedTimeBehavior.RunAfter, DuplicateTimeBehavior.RunLast);
+        act.Should().Throw<ArgumentNullException>().WithParameterName("zone");
+    }
+
+    /// <summary>
+    ///   Verifies that when <c>scheduleNow</c> equals today&apos;s resolved fire instant, delay rolls forward to the
+    ///   next calendar day occurrence (not <see cref="TimeSpan.Zero"/>).
+    /// </summary>
+    [Fact]
+    public void GetDelayUntilNextLocalDayTime_ScheduleNowEqualsFireInstant_RollsForwardToNextDay ()
+    {
+        TimeZoneInfo zone = CreateUsEasternStyleZone();
+        TimeOnly target = new(8, 0, 0);
+        DateTimeOffset scheduleNow = new(2025, 6, 1, 8, 0, 0, TimeSpan.FromHours(-4));
+        TimeSpan delay = DayTimeBclLocalWallTimeScheduling.GetDelayUntilNextLocalDayTime(scheduleNow, zone, target,
+            SkippedTimeBehavior.RunAfter, DuplicateTimeBehavior.RunLast);
+        DateTimeOffset expectedNext = new(2025, 6, 2, 8, 0, 0, TimeSpan.FromHours(-4));
+        delay.Should().Be(expectedNext - scheduleNow);
+        delay.Should().Be(TimeSpan.FromDays(1));
+        (scheduleNow + delay).Should().Be(expectedNext);
     }
 
     /// <summary>
