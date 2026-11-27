@@ -117,6 +117,7 @@
     <File Path="Directory.Packages.props" />
     <File Path="global.json" />
     <File Path="Src/package.cmd" />
+    <File Path="stryker-config.json" />
   </Folder>
   <Folder Name="/Source/">
     <File Path="Src/Directory.Build.props" />
