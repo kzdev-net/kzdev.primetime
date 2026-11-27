@@ -39,7 +39,10 @@
             "s3-region": "",
             "fallback-version": "master"
         },
-        "test-projects": [],
+        "test-projects": [
+            "../../Tst/KZDev.PrimeTime.UnitTests/KZDev.PrimeTime.UnitTests.csproj",
+            "../../Tst/KZDev.PrimeTime.Testing.UnitTests/KZDev.PrimeTime.Testing.UnitTests.csproj"
+        ],
         "test-case-filter": "",
         "test-runner": "mtp",
         "ignore-mutations": [],
