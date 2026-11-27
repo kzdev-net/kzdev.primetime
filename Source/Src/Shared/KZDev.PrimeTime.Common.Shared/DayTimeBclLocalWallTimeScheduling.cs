@@ -106,7 +106,9 @@ internal static class DayTimeBclLocalWallTimeScheduling
         string missingInvalidWindowMessageSuffix)
     {
         DateTime midnight = calendarDate.ToDateTime(TimeOnly.MinValue);
-        for (int minute = 0; minute < MinutesPerDay; minute++)
+        for (int minute = 0;
+            // Stryker disable once equality : P-01 equivalent MinutesPerDay loop bound
+            minute < MinutesPerDay; minute++)
         {
             DateTime wall = midnight.AddMinutes(minute);
             if (zone.IsInvalidTime(wall))
@@ -241,7 +243,9 @@ internal static class DayTimeBclLocalWallTimeScheduling
         ArgumentNullException.ThrowIfNull(zone);
         DateTime localNow = TimeZoneInfo.ConvertTimeFromUtc(scheduleNow.UtcDateTime, zone);
         DateOnly startDate = DateOnly.FromDateTime(localNow);
-        for (int dayOffset = 0; dayOffset < MaxDaySearchWindow; dayOffset++)
+        for (int dayOffset = 0;
+            // Stryker disable once equality : P-01 equivalent MaxDaySearchWindow bound
+            dayOffset < MaxDaySearchWindow; dayOffset++)
         {
             DateOnly candidateDate = startDate.AddDays(dayOffset);
             if (!TryGetLocalDayTimeFireInstantForDate(candidateDate, targetTimeOfDay, zone,

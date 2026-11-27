@@ -44,7 +44,9 @@ public static class NodaDurationBclConversion
     /// </exception>
     public static TimeSpan ToTimeSpanForDelay (Duration duration)
     {
-        if (duration <= Duration.Zero)
+        if (
+            // Stryker disable once equality : P-05 Duration.Zero <= vs < equivalent via ToTimeSpan
+            duration <= Duration.Zero)
         {
             return TimeSpan.Zero;
         }
@@ -71,7 +73,9 @@ public static class NodaDurationBclConversion
     /// </exception>
     public static TimeSpan ToTimeSpanForCancellationToken (Duration duration)
     {
-        if (duration <= Duration.Zero)
+        if (
+            // Stryker disable once equality : P-05 Duration.Zero <= vs < equivalent via ToTimeSpan
+            duration <= Duration.Zero)
         {
             return TimeSpan.Zero;
         }

@@ -268,6 +268,7 @@ internal sealed class PrimeTimeEventSource : EventSource
             return;
         }
 
+        // Stryker disable once nullcoalescing : P-03 FullName coalesce equivalent for runtime exception types
         string exceptionTypeName = exception.GetType().FullName ?? exception.GetType().Name;
         ClockTimerCallbackException(timerCategory, exceptionTypeName, exception.ToString());
     }

@@ -124,7 +124,9 @@ internal static class DayTimeNodaLocalWallTimeScheduling
         }
 
         LocalDate startDate = scheduleNow.InZone(zone).Date;
-        for (int dayOffset = 0; dayOffset < MaxDaySearchWindow; dayOffset++)
+        for (int dayOffset = 0;
+            // Stryker disable once equality : P-01 equivalent MaxDaySearchWindow bound
+            dayOffset < MaxDaySearchWindow; dayOffset++)
         {
             LocalDate candidateDate = startDate.PlusDays(dayOffset);
             if (!TryGetLocalDayTimeFireInstantForDate(candidateDate, targetTimeOfDay, zone,
