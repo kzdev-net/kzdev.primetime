@@ -80,6 +80,41 @@ public class UsingPrimeClockTimerExtensions : UnitTestBase
     }
 
     /// <summary>
+    ///   Verifies Context+token <see cref="PrimeClockTimerExtensions.RegisterTimer(IPrimeClock, TimeSpan, Action{ClockTimerCallbackContext, CancellationToken}, CancellationToken, object?, bool, IntervalTimerOptions?)"/>
+    ///   maps <c>repeat:false</c> to one-shot and <c>repeat:true</c> to multi-fire under Advance.
+    /// </summary>
+    /// <param name="repeat">
+    ///   Whether the registration should repeat using the callback interval.
+    /// </param>
+    /// <param name="expectedFires">
+    ///   Expected callback count after due Advance plus one further interval Advance.
+    /// </param>
+    /// <param name="expectedIsRepeating">
+    ///   Expected <see cref="IClockIntervalTimer.IsRepeating"/> after registration.
+    /// </param>
+    [Theory]
+    [InlineData(false, 1, false)]
+    [InlineData(true, 2, true)]
+    public void RegisterTimer_ContextAndToken_WithRepeatFlag_FiresExpectedCount (
+        bool repeat, int expectedFires, bool expectedIsRepeating)
+    {
+        IPrimeTestClock clock = new PrimeTestClock(new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        int fired = 0;
+        using CancellationTokenSource cts = new();
+
+        using IClockIntervalTimer timer = clock.RegisterTimer(TimeSpan.FromMinutes(5), (_, _) => fired++,
+            cts.Token, repeat: repeat);
+
+        timer.IsRepeating.Should().Be(expectedIsRepeating);
+
+        clock.Advance(TimeSpan.FromMinutes(5));
+        clock.Advance(TimeSpan.FromMinutes(5));
+
+        fired.Should().Be(expectedFires);
+        timer.IsRepeating.Should().Be(expectedIsRepeating);
+    }
+
+    /// <summary>
     ///   Verifies that the context-only convenience overload forwards callback state and registration.
     /// </summary>
     [Fact]
@@ -179,10 +214,23 @@ public class UsingPrimeClockTimerExtensions : UnitTestBase
     }
 
     /// <summary>
-    ///   Verifies that the async overload with context and token repeats when <c>repeat: true</c>.
+    ///   Verifies Context+token <see cref="PrimeClockTimerExtensions.RegisterAsyncTimer(IPrimeClock, TimeSpan, Func{ClockTimerCallbackContext, CancellationToken, ValueTask}, CancellationToken, object?, bool, IntervalTimerOptions?)"/>
+    ///   maps <c>repeat:false</c> to one-shot and <c>repeat:true</c> to multi-fire under Advance.
     /// </summary>
-    [Fact]
-    public void RegisterAsyncTimer_ContextAndTokenOverloadRepeatTrue_Repeats ()
+    /// <param name="repeat">
+    ///   Whether the registration should repeat using the callback interval.
+    /// </param>
+    /// <param name="expectedFires">
+    ///   Expected callback count after due Advance plus one further interval Advance.
+    /// </param>
+    /// <param name="expectedIsRepeating">
+    ///   Expected <see cref="IClockIntervalTimer.IsRepeating"/> after registration.
+    /// </param>
+    [Theory]
+    [InlineData(false, 1, false)]
+    [InlineData(true, 2, true)]
+    public void RegisterAsyncTimer_ContextAndToken_WithRepeatFlag_FiresExpectedCount (
+        bool repeat, int expectedFires, bool expectedIsRepeating)
     {
         IPrimeTestClock clock = new PrimeTestClock(new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero));
         using CancellationTokenSource cts = new();
@@ -192,13 +240,15 @@ public class UsingPrimeClockTimerExtensions : UnitTestBase
         {
             fired++;
             return default;
-        }, cts.Token, repeat: true);
+        }, cts.Token, repeat: repeat);
+
+        timer.IsRepeating.Should().Be(expectedIsRepeating);
 
         clock.Advance(TimeSpan.FromMinutes(5));
         clock.Advance(TimeSpan.FromMinutes(5));
 
-        fired.Should().Be(2);
-        timer.IsRepeating.Should().BeTrue();
+        fired.Should().Be(expectedFires);
+        timer.IsRepeating.Should().Be(expectedIsRepeating);
     }
 
     /// <summary>
