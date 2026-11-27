@@ -35,7 +35,11 @@ public sealed partial class UsingPrimeTimeEventSource : UnitTestBase
     /// </summary>
     private sealed class PrimeTimeTestEventListener : EventListener
     {
+        private const int EventIdDayTimeSchedulingResolutionFault = 1;
+        private const int EventIdDayTimeSchedulingFireInstantNotFound = 2;
         private const int EventIdClockTimerUseAfterDispose = 3;
+        private const int EventIdIntervalTimerInvalidRepeatTransition = 4;
+        private const int EventIdClockTimerUnsupportedCallbackKind = 5;
         private const int EventIdClockTimerCallbackException = 6;
 
         private readonly string _providerName;
@@ -52,6 +56,12 @@ public sealed partial class UsingPrimeTimeEventSource : UnitTestBase
         /// </summary>
         private readonly string? _clockTimerCallbackExceptionDetailContains;
 
+        private readonly string? _dayTimeSchedulingResolutionFaultZoneId;
+
+        private readonly string? _dayTimeSchedulingFireInstantNotFoundZoneId;
+
+        private readonly string? _clockTimerUnsupportedCallbackKindCategory;
+
         /// <summary>
         ///   Number of <c>ClockTimerUseAfterDispose</c> events observed.
         /// </summary>
@@ -61,6 +71,26 @@ public sealed partial class UsingPrimeTimeEventSource : UnitTestBase
         ///   Number of <c>ClockTimerCallbackException</c> ETW events observed (event id 6).
         /// </summary>
         public int ClockTimerCallbackExceptionCount;
+
+        /// <summary>
+        ///   Number of <see cref="PrimeTimeEventSource.DayTimeSchedulingResolutionFault"/> events observed (event id 1).
+        /// </summary>
+        public int DayTimeSchedulingResolutionFaultCount;
+
+        /// <summary>
+        ///   Number of <see cref="PrimeTimeEventSource.DayTimeSchedulingFireInstantNotFound"/> events observed (event id 2).
+        /// </summary>
+        public int DayTimeSchedulingFireInstantNotFoundCount;
+
+        /// <summary>
+        ///   Number of <see cref="PrimeTimeEventSource.IntervalTimerInvalidRepeatTransition"/> events observed (event id 4).
+        /// </summary>
+        public int IntervalTimerInvalidRepeatTransitionCount;
+
+        /// <summary>
+        ///   Number of <see cref="PrimeTimeEventSource.ClockTimerUnsupportedCallbackKind"/> events observed (event id 5).
+        /// </summary>
+        public int ClockTimerUnsupportedCallbackKindCount;
 
         /// <summary>
         ///   Initializes a new instance of the <see cref="PrimeTimeTestEventListener"/> class.
@@ -82,15 +112,30 @@ public sealed partial class UsingPrimeTimeEventSource : UnitTestBase
         ///   When not <c>null</c>, only <see cref="PrimeTimeEventSource.ClockTimerCallbackException"/> events whose
         ///   exception detail payload contains this substring (ordinal) increment <see cref="ClockTimerCallbackExceptionCount"/>.
         /// </param>
+        /// <param name="dayTimeSchedulingResolutionFaultZoneId">
+        ///   When not <c>null</c>, only event id 1 payloads whose zone id matches this value are counted.
+        /// </param>
+        /// <param name="dayTimeSchedulingFireInstantNotFoundZoneId">
+        ///   When not <c>null</c>, only event id 2 payloads whose zone id matches this value are counted.
+        /// </param>
+        /// <param name="clockTimerUnsupportedCallbackKindCategory">
+        ///   When not <c>null</c>, only event id 5 payloads whose timer category matches this value are counted.
+        /// </param>
         public PrimeTimeTestEventListener (string providerName,
             string? clockTimerCallbackExceptionTimerCategory = null,
             string? clockTimerUseAfterDisposeOperation = null,
-            string? clockTimerCallbackExceptionDetailContains = null)
+            string? clockTimerCallbackExceptionDetailContains = null,
+            string? dayTimeSchedulingResolutionFaultZoneId = null,
+            string? dayTimeSchedulingFireInstantNotFoundZoneId = null,
+            string? clockTimerUnsupportedCallbackKindCategory = null)
         {
             _providerName = providerName;
             _clockTimerCallbackExceptionTimerCategory = clockTimerCallbackExceptionTimerCategory;
             _clockTimerUseAfterDisposeOperation = clockTimerUseAfterDisposeOperation;
             _clockTimerCallbackExceptionDetailContains = clockTimerCallbackExceptionDetailContains;
+            _dayTimeSchedulingResolutionFaultZoneId = dayTimeSchedulingResolutionFaultZoneId;
+            _dayTimeSchedulingFireInstantNotFoundZoneId = dayTimeSchedulingFireInstantNotFoundZoneId;
+            _clockTimerUnsupportedCallbackKindCategory = clockTimerUnsupportedCallbackKindCategory;
             foreach (EventSource existing in EventSource.GetSources())
             {
                 if (existing.Name == _providerName)
@@ -119,6 +164,46 @@ public sealed partial class UsingPrimeTimeEventSource : UnitTestBase
 
             switch (eventData.EventId)
             {
+                case EventIdDayTimeSchedulingResolutionFault:
+                {
+                    if (_dayTimeSchedulingResolutionFaultZoneId is not null)
+                    {
+                        if (eventData.Payload is null || eventData.Payload.Count < 1)
+                        {
+                            return;
+                        }
+
+                        if (eventData.Payload[0] is not string zoneId ||
+                            !string.Equals(zoneId, _dayTimeSchedulingResolutionFaultZoneId, StringComparison.Ordinal))
+                        {
+                            return;
+                        }
+                    }
+
+                    Interlocked.Increment(ref DayTimeSchedulingResolutionFaultCount);
+                    break;
+                }
+
+                case EventIdDayTimeSchedulingFireInstantNotFound:
+                {
+                    if (_dayTimeSchedulingFireInstantNotFoundZoneId is not null)
+                    {
+                        if (eventData.Payload is null || eventData.Payload.Count < 1)
+                        {
+                            return;
+                        }
+
+                        if (eventData.Payload[0] is not string zoneId ||
+                            !string.Equals(zoneId, _dayTimeSchedulingFireInstantNotFoundZoneId, StringComparison.Ordinal))
+                        {
+                            return;
+                        }
+                    }
+
+                    Interlocked.Increment(ref DayTimeSchedulingFireInstantNotFoundCount);
+                    break;
+                }
+
                 case EventIdClockTimerUseAfterDispose:
                 {
                     if (_clockTimerUseAfterDisposeOperation is not null)
@@ -136,6 +221,32 @@ public sealed partial class UsingPrimeTimeEventSource : UnitTestBase
                     }
 
                     Interlocked.Increment(ref ClockTimerUseAfterDisposeCount);
+                    break;
+                }
+
+                case EventIdIntervalTimerInvalidRepeatTransition:
+                {
+                    Interlocked.Increment(ref IntervalTimerInvalidRepeatTransitionCount);
+                    break;
+                }
+
+                case EventIdClockTimerUnsupportedCallbackKind:
+                {
+                    if (_clockTimerUnsupportedCallbackKindCategory is not null)
+                    {
+                        if (eventData.Payload is null || eventData.Payload.Count < 2)
+                        {
+                            return;
+                        }
+
+                        if (eventData.Payload[1] is not string category ||
+                            !string.Equals(category, _clockTimerUnsupportedCallbackKindCategory, StringComparison.Ordinal))
+                        {
+                            return;
+                        }
+                    }
+
+                    Interlocked.Increment(ref ClockTimerUnsupportedCallbackKindCount);
                     break;
                 }
 
@@ -290,6 +401,114 @@ public sealed partial class UsingPrimeTimeEventSource : UnitTestBase
             SpinWait.SpinUntil(() => listener.ClockTimerCallbackExceptionCount > 0, ThreadPoolTimerTestWaitTimeout).Should().BeTrue();
             listener.ClockTimerCallbackExceptionCount.Should().Be(1);
         }
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies that a direct call to <see cref="PrimeTimeEventSource.DayTimeSchedulingResolutionFault"/>
+    ///   is observed when the provider is enabled.
+    /// </summary>
+    [Fact]
+    public void DayTimeSchedulingResolutionFault_DirectCall_IsObservedByListener ()
+    {
+        const string ZoneMarker = "DayTimeSchedulingResolutionFault_DirectCall_IsObservedByListener";
+        using PrimeTimeTestEventListener listener = new("KZDev.PrimeTime",
+            dayTimeSchedulingResolutionFaultZoneId: ZoneMarker);
+        int before = Volatile.Read(ref listener.DayTimeSchedulingResolutionFaultCount);
+        PrimeTimeEventSource.Log.DayTimeSchedulingResolutionFault(ZoneMarker,
+            PrimeTimeEventSource.FaultCode_ExpectedInvalidWindowMissing, "probe");
+        int after = Volatile.Read(ref listener.DayTimeSchedulingResolutionFaultCount);
+        (after - before).Should().BeGreaterThanOrEqualTo(1);
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies that a direct call to <see cref="PrimeTimeEventSource.DayTimeSchedulingFireInstantNotFound"/>
+    ///   is observed when the provider is enabled.
+    /// </summary>
+    [Fact]
+    public void DayTimeSchedulingFireInstantNotFound_DirectCall_IsObservedByListener ()
+    {
+        const string ZoneMarker = "DayTimeSchedulingFireInstantNotFound_DirectCall_IsObservedByListener";
+        using PrimeTimeTestEventListener listener = new("KZDev.PrimeTime",
+            dayTimeSchedulingFireInstantNotFoundZoneId: ZoneMarker);
+        int before = Volatile.Read(ref listener.DayTimeSchedulingFireInstantNotFoundCount);
+        PrimeTimeEventSource.Log.DayTimeSchedulingFireInstantNotFound(ZoneMarker, "12:00:00", 366);
+        int after = Volatile.Read(ref listener.DayTimeSchedulingFireInstantNotFoundCount);
+        (after - before).Should().BeGreaterThanOrEqualTo(1);
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies that a direct call to <see cref="PrimeTimeEventSource.IntervalTimerInvalidRepeatTransition"/>
+    ///   is observed when the provider is enabled.
+    /// </summary>
+    [Fact]
+    public void IntervalTimerInvalidRepeatTransition_DirectCall_IsObservedByListener ()
+    {
+        using PrimeTimeTestEventListener listener = new("KZDev.PrimeTime");
+        int before = Volatile.Read(ref listener.IntervalTimerInvalidRepeatTransitionCount);
+        PrimeTimeEventSource.Log.IntervalTimerInvalidRepeatTransition();
+        int after = Volatile.Read(ref listener.IntervalTimerInvalidRepeatTransitionCount);
+        (after - before).Should().BeGreaterThanOrEqualTo(1);
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies that a direct call to <see cref="PrimeTimeEventSource.ClockTimerUnsupportedCallbackKind"/>
+    ///   is observed when the provider is enabled (T-09; registration unsupported-kind remains P-04).
+    /// </summary>
+    [Fact]
+    public void ClockTimerUnsupportedCallbackKind_DirectCall_IsObservedByListener ()
+    {
+        const string CategoryMarker = "ClockTimerUnsupportedCallbackKind_DirectCall_IsObservedByListener";
+        using PrimeTimeTestEventListener listener = new("KZDev.PrimeTime",
+            clockTimerUnsupportedCallbackKindCategory: CategoryMarker);
+        int before = Volatile.Read(ref listener.ClockTimerUnsupportedCallbackKindCount);
+        PrimeTimeEventSource.Log.ClockTimerUnsupportedCallbackKind(callbackKind: 99, CategoryMarker);
+        int after = Volatile.Read(ref listener.ClockTimerUnsupportedCallbackKindCount);
+        (after - before).Should().BeGreaterThanOrEqualTo(1);
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies that <see cref="PrimeTimeEventSource.ClockTimerCallbackException(string, Exception)"/>
+    ///   with a null exception does not write an ETW event.
+    /// </summary>
+    [Fact]
+    public void ClockTimerCallbackException_NullException_DoesNotWriteEvent ()
+    {
+        const string ExceptionMarker = "ClockTimerCallbackException_NullException_DoesNotWriteEvent";
+        using PrimeTimeTestEventListener listener = new("KZDev.PrimeTime", "Interval",
+            clockTimerCallbackExceptionDetailContains: ExceptionMarker);
+        int before = Volatile.Read(ref listener.ClockTimerCallbackExceptionCount);
+#pragma warning disable CS8625 // Cannot convert null literal to non-nullable reference type.
+        PrimeTimeEventSource.Log.ClockTimerCallbackException("Interval", exception: null);
+#pragma warning restore CS8625
+        int after = Volatile.Read(ref listener.ClockTimerCallbackExceptionCount);
+        (after - before).Should().Be(0);
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies that <see cref="PrimeTimeEventSource.ClockTimerCallbackException(string, Exception)"/>
+    ///   with an empty timer category does not write an ETW event.
+    /// </summary>
+    /// <remarks>
+    ///   Mutant <c>953</c> (FullName coalesce) is Phase 6 P-03 residual — no practical type with
+    ///   null <see cref="Type.FullName"/> without product/hooks; not covered here (no ignore-list edit).
+    /// </remarks>
+    [Fact]
+    public void ClockTimerCallbackException_EmptyCategory_DoesNotWriteEvent ()
+    {
+        const string ExceptionMarker = "ClockTimerCallbackException_EmptyCategory_DoesNotWriteEvent";
+        using PrimeTimeTestEventListener listener = new("KZDev.PrimeTime",
+            clockTimerCallbackExceptionDetailContains: ExceptionMarker);
+        int before = Volatile.Read(ref listener.ClockTimerCallbackExceptionCount);
+        PrimeTimeEventSource.Log.ClockTimerCallbackException(string.Empty,
+            new InvalidOperationException(ExceptionMarker));
+        int after = Volatile.Read(ref listener.ClockTimerCallbackExceptionCount);
+        (after - before).Should().Be(0);
     }
     //----------------------------------------------------------------------------
 

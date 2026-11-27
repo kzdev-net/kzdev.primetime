@@ -41,6 +41,8 @@
         <Compile Remove="UsingDayTimeBclLocalWallTimeScheduling.cs" />
         <Compile Remove="UsingPrimeTimeScheduleZoneExtensions.NetCore.cs" />
         <Compile Remove="UsingPrimeTimeOfDayConversion.NetCore.cs" />
+        <Compile Remove="UsingLocalTimeOfDay.cs" />
+        <Compile Remove="UsingUtcTimeOfDay.cs" />
     </ItemGroup>
 
     <ItemGroup Condition="'$(TargetFramework)' == 'net481'">

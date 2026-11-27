@@ -30,6 +30,12 @@ public sealed class UsingNodaDurationBclConversion
     ///   Verifies that <see cref="NodaDurationBclConversion.ToTimeSpanForDelay"/> maps zero and negative
     ///   <see cref="Duration"/> values to <see cref="TimeSpan.Zero"/> for BCL delay semantics.
     /// </summary>
+    /// <remarks>
+    ///   Mutants <c>214</c> (<c>&lt;=</c>→<c>&lt;</c> on Zero) remain Phase 6 <b>P-05</b>: for
+    ///   <see cref="Duration.Zero"/> both branches return <see cref="TimeSpan.Zero"/> via
+    ///   <see cref="Duration.ToTimeSpan"/> identity — do not soft-assert equivalence away; keep the
+    ///   negative edge below as the distinguishable kill.
+    /// </remarks>
     [Fact]
     public void ToTimeSpanForDelay_WhenNonPositive_ReturnsZero ()
     {
@@ -66,6 +72,10 @@ public sealed class UsingNodaDurationBclConversion
     ///   Verifies that <see cref="NodaDurationBclConversion.ToTimeSpanForCancellationToken"/> maps zero and negative
     ///   values to <see cref="TimeSpan.Zero"/>.
     /// </summary>
+    /// <remarks>
+    ///   Mutant <c>223</c> (<c>&lt;=</c>→<c>&lt;</c> on Zero) remains Phase 6 <b>P-05</b> equivalence
+    ///   candidate with <c>214</c>; negative input below is the distinguishable assert.
+    /// </remarks>
     [Fact]
     public void ToTimeSpanForCancellationToken_WhenNonPositive_ReturnsZero ()
     {
@@ -113,6 +123,7 @@ public sealed class UsingNodaDurationBclConversion
     ///   Documents intentional difference from <see cref="NodaDurationBclConversion.ToTimeSpanForDelay"/>: timer paths
     ///   pass zero and negative <see cref="Duration"/> through <see cref="Duration.ToTimeSpan"/> instead of coercing
     ///   to <see cref="TimeSpan.Zero"/> so they match BCL <see cref="TimeSpan"/> timer registration semantics.
+    ///   Zero/negative must <b>not</b> take the <see cref="TimeSpan.MaxValue"/> clamp path (mutants 234/236 pressure).
     /// </summary>
     [Fact]
     public void ToTimeSpanForTimerInterval_WhenZeroOrNegative_MatchesDurationToTimeSpan_NotDelayCoercion ()
@@ -120,9 +131,13 @@ public sealed class UsingNodaDurationBclConversion
         Duration zero = Duration.Zero;
         NodaDurationBclConversion.ToTimeSpanForTimerInterval(zero).Should().Be(zero.ToTimeSpan());
         NodaDurationBclConversion.ToTimeSpanForTimerInterval(zero).Should().Be(TimeSpan.Zero);
+        NodaDurationBclConversion.ToTimeSpanForTimerInterval(zero).Should().NotBe(TimeSpan.MaxValue,
+            "zero must not take the MaxValue clamp branch");
 
         Duration negative = Duration.FromMilliseconds(-10);
         NodaDurationBclConversion.ToTimeSpanForTimerInterval(negative).Should().Be(negative.ToTimeSpan());
+        NodaDurationBclConversion.ToTimeSpanForTimerInterval(negative).Should().NotBe(TimeSpan.MaxValue,
+            "negative must not take the MaxValue clamp branch");
         NodaDurationBclConversion.ToTimeSpanForDelay(negative).Should().Be(TimeSpan.Zero,
             "non-positive durations coerce to zero for delay APIs only");
     }
@@ -132,11 +147,17 @@ public sealed class UsingNodaDurationBclConversion
     ///   Verifies the upper inclusive bound for delay clamping maps <see cref="TimeSpan.MaxValue"/> durations to
     ///   <see cref="TimeSpan.MaxValue"/>.
     /// </summary>
+    /// <remarks>
+    ///   Mutant <c>220</c> (<c>&gt;=</c>→<c>&gt;</c> at Max) may be observationally equivalent because
+    ///   <see cref="Duration.ToTimeSpan"/> of an exact Max duration also yields <see cref="TimeSpan.MaxValue"/>;
+    ///   if it still Survives after this assert, record for Phase 6 — do not soft-assert.
+    /// </remarks>
     [Fact]
     public void ToTimeSpanForDelay_WhenExactlyTimeSpanMaxDuration_ReturnsTimeSpanMaxValue ()
     {
         Duration atCap = Duration.FromTimeSpan(TimeSpan.MaxValue);
         NodaDurationBclConversion.ToTimeSpanForDelay(atCap).Should().Be(TimeSpan.MaxValue);
+        NodaDurationBclConversion.ToTimeSpanForDelay(atCap + Duration.FromTicks(1)).Should().Be(TimeSpan.MaxValue);
     }
     //----------------------------------------------------------------------------
 
@@ -155,12 +176,17 @@ public sealed class UsingNodaDurationBclConversion
     ///   Verifies the inclusive millisecond cap for cancellation timers maps exactly to
     ///   <see cref="int.MaxValue"/> milliseconds.
     /// </summary>
+    /// <remarks>
+    ///   Mutant <c>229</c> (<c>&gt;=</c>→<c>&gt;</c> at Max) may be observationally equivalent at exact
+    ///   cap via <see cref="Duration.ToTimeSpan"/>; residual → Phase 6 if still Survived.
+    /// </remarks>
     [Fact]
     public void ToTimeSpanForCancellationToken_WhenExactlyIntMaxMillis_ReturnsIntMaxValueAsTimeSpan ()
     {
         Duration atCap = Duration.FromMilliseconds(int.MaxValue);
-        NodaDurationBclConversion.ToTimeSpanForCancellationToken(atCap).Should().Be(
-            TimeSpan.FromMilliseconds(int.MaxValue));
+        TimeSpan expected = TimeSpan.FromMilliseconds(int.MaxValue);
+        NodaDurationBclConversion.ToTimeSpanForCancellationToken(atCap).Should().Be(expected);
+        NodaDurationBclConversion.ToTimeSpanForCancellationToken(atCap + Duration.FromTicks(1)).Should().Be(expected);
     }
     //----------------------------------------------------------------------------
 
@@ -168,11 +194,16 @@ public sealed class UsingNodaDurationBclConversion
     ///   Verifies timer-interval conversion treats <see cref="TimeSpan.MaxValue"/> durations like other
     ///   non-representable positive spans.
     /// </summary>
+    /// <remarks>
+    ///   Mutant <c>236</c> (<c>&gt;=</c>→<c>&gt;</c> at Max) may be observationally equivalent at exact
+    ///   cap; residual → Phase 6 if still Survived. Combined with Zero/negative ≠ MaxValue above for 234.
+    /// </remarks>
     [Fact]
     public void ToTimeSpanForTimerInterval_WhenExactlyTimeSpanMaxDuration_ReturnsTimeSpanMaxValue ()
     {
         Duration atCap = Duration.FromTimeSpan(TimeSpan.MaxValue);
         NodaDurationBclConversion.ToTimeSpanForTimerInterval(atCap).Should().Be(TimeSpan.MaxValue);
+        NodaDurationBclConversion.ToTimeSpanForTimerInterval(atCap + Duration.FromTicks(1)).Should().Be(TimeSpan.MaxValue);
     }
     //----------------------------------------------------------------------------
 
