@@ -1593,6 +1593,100 @@ public class UsingIPrimeClockIntervalTimers : UnitTestBase
     }
     //----------------------------------------------------------------------------
 
+    /// <summary>
+    ///   Verifies incomplete ContextAsync hold then complete schedules the next tick only after
+    ///   completion (async-kind Logical pressure for ContextAsync alongside SimpleAsync).
+    /// </summary>
+    [Fact]
+    public void RepeatingContextAsync_IncompleteThenComplete_NextTickAfterCallbackCompletes ()
+    {
+        FakeClock fake = new(FakeUtcMorning);
+        IPrimeClock clock = new PrimeClock(fake, DateTimeZone.Utc);
+        using ManualResetEventSlim enteredFirst = new(false);
+        using ManualResetEventSlim enteredSecond = new(false);
+        TaskCompletionSource<object?> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int invokeCount = 0;
+        Func<ClockTimerCallbackContext, CancellationToken, ValueTask> run = async (_, _) =>
+        {
+            int n = Interlocked.Increment(ref invokeCount);
+            if (n == 1)
+            {
+                enteredFirst.Set();
+                await completion.Task.ConfigureAwait(false);
+                return;
+            }
+
+            enteredSecond.Set();
+        };
+        using IClockIntervalTimer timer = new ClockIntervalTimerRegistration(clock,
+            TimeSpan.FromHours(24),
+            TimeSpan.FromHours(1),
+            TimerCallbackKind.ContextAsync,
+            run,
+            null,
+            null,
+            TestContext.Current.CancellationToken);
+        MethodInfo onTimerTick = ClockTimerRegistrationTestReflection.GetIntervalOnTimerTickMethod(
+            typeof(ClockIntervalTimerRegistration));
+        Task firstTickWork = Task.Run(() => onTimerTick.Invoke(timer, [null]));
+        enteredFirst.Wait(ThreadSyncWaitMargin, CancellationToken.None).Should().BeTrue();
+        timer.TimeUntilNextCallback.Should().Be(-1,
+            "reset-before false clears next marker until async completion reschedules");
+        completion.SetResult(null);
+        firstTickWork.Wait(ThreadSyncWaitMargin).Should().BeTrue();
+        SpinWait.SpinUntil(() => !timer.CallbacksProcessing && timer.TimeUntilNextCallback > 0,
+            ThreadSyncWaitMargin).Should().BeTrue();
+        long untilNext = timer.TimeUntilNextCallback;
+        untilNext.Should().BeInRange(
+            (long)Duration.FromMinutes(55).TotalMilliseconds,
+            (long)(Duration.FromHours(1) + Duration.FromMinutes(5)).TotalMilliseconds);
+        onTimerTick.Invoke(timer, [null]);
+        enteredSecond.Wait(ThreadSyncWaitMargin, CancellationToken.None).Should().BeTrue();
+        Volatile.Read(ref invokeCount).Should().Be(2);
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies disposing while a ContextAsync callback is still incomplete leaves
+    ///   <see cref="IClockTimer.CallbacksProcessing"/> false and suppresses further fires after completion.
+    /// </summary>
+    [Fact]
+    public void RepeatingContextAsync_DisposeWhileIncomplete_CallbacksProcessingFalseAndNoFurtherInvoke ()
+    {
+        FakeClock fake = new(FakeUtcMorning);
+        IPrimeClock clock = new PrimeClock(fake, DateTimeZone.Utc);
+        using ManualResetEventSlim entered = new(false);
+        TaskCompletionSource<object?> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int invokeCount = 0;
+        Func<ClockTimerCallbackContext, CancellationToken, ValueTask> run = async (_, _) =>
+        {
+            Interlocked.Increment(ref invokeCount);
+            entered.Set();
+            await completion.Task.ConfigureAwait(false);
+        };
+        IClockIntervalTimer timer = new ClockIntervalTimerRegistration(clock,
+            TimeSpan.FromHours(24),
+            TimeSpan.FromHours(1),
+            TimerCallbackKind.ContextAsync,
+            run,
+            null,
+            null,
+            TestContext.Current.CancellationToken);
+        MethodInfo onTimerTick = ClockTimerRegistrationTestReflection.GetIntervalOnTimerTickMethod(
+            typeof(ClockIntervalTimerRegistration));
+        Task firstTickWork = Task.Run(() => onTimerTick.Invoke(timer, [null]));
+        entered.Wait(ThreadSyncWaitMargin, CancellationToken.None).Should().BeTrue();
+        timer.Dispose();
+        SpinWait.SpinUntil(() => timer.State == TimerState.Disposed, ThreadSyncWaitMargin).Should().BeTrue();
+        timer.CallbacksProcessing.Should().BeFalse();
+        completion.SetResult(null);
+        firstTickWork.Wait(ThreadSyncWaitMargin).Should().BeTrue();
+        onTimerTick.Invoke(timer, [null]);
+        Volatile.Read(ref invokeCount).Should().Be(1);
+        timer.State.Should().Be(TimerState.Disposed);
+    }
+    //----------------------------------------------------------------------------
+
 #pragma warning restore xUnit1051
 #pragma warning restore xUnit1031
 
