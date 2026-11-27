@@ -2,12 +2,14 @@
 // Licensed under the MIT License. See LICENSE file in the project root for full license information.
 
 using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
 
 using AwesomeAssertions;
 
 using KZDev.PrimeTime.Tests;
 
 using NodaTime;
+using NodaTime.Testing;
 // ReSharper disable AccessToDisposedClosure
 
 namespace KZDev.PrimeTime.UnitTests;
@@ -923,6 +925,221 @@ public class UsingIPrimeClockIntervalTimers : UnitTestBase
 
     #endregion Async and Unsafe
 
+    #region Enabled / Stop / Dispose lifecycle
+
+    /// <summary>
+    ///   Sentinel duration representing a non-repeating (Infinite) interval for Duration-based APIs.
+    /// </summary>
+    private static readonly Duration InfiniteDuration = Duration.FromTimeSpan(Timeout.InfiniteTimeSpan);
+
+    /// <summary>
+    ///   Verifies the <see cref="IClockTimer.Enabled"/> setter mirrors Stop/Start and that Enabled is false
+    ///   when cancelled; setting Enabled while cancelled is a no-op.
+    /// </summary>
+    [Fact]
+    public void RegisterTimer_EnabledSetter_StopStartAndCancelledNoOp ()
+    {
+        IPrimeClock clock = new PrimeClock();
+        ManualResetEventSlim signal = new(false);
+        using IClockIntervalTimer timer = clock.RegisterTimer(ShortDelay + Duration.FromSeconds(2), signal.Set,
+            cancellationToken: TestContext.Current.CancellationToken);
+        timer.Enabled.Should().BeTrue();
+        timer.Enabled = false;
+        timer.State.Should().Be(TimerState.Disabled);
+        timer.Enabled.Should().BeFalse();
+        timer.IsActive.Should().BeTrue();
+        timer.Stop().Should().BeFalse();
+        timer.Enabled = true;
+        timer.State.Should().Be(TimerState.Active);
+        timer.Enabled.Should().BeTrue();
+        timer.Cancel();
+        timer.Enabled.Should().BeFalse();
+        timer.Enabled = true;
+        timer.State.Should().Be(TimerState.Cancelled);
+        timer.Enabled.Should().BeFalse();
+        signal.Wait(ShortDelay.ToTimeSpan(), TestContext.Current.CancellationToken).Should().BeFalse();
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies <see cref="IClockIntervalTimer.Change(Duration)"/> after Cancel returns <c>false</c>.
+    /// </summary>
+    [Fact]
+    public void RegisterTimer_ChangeAfterCancel_ReturnsFalse ()
+    {
+        IPrimeClock clock = new PrimeClock();
+        using IClockIntervalTimer timer = clock.RegisterTimer(ShortDelay + Duration.FromSeconds(2), () => { },
+            cancellationToken: TestContext.Current.CancellationToken);
+        timer.Cancel();
+        timer.Change(ShortDelay).Should().BeFalse();
+        timer.State.Should().Be(TimerState.Cancelled);
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies Change while Disabled stores the next interval and Start applies it so the callback fires.
+    /// </summary>
+    [Fact]
+    public void RegisterTimer_ChangeWhileDisabled_ThenStart_FiresAtChangedInterval ()
+    {
+        IPrimeClock clock = new PrimeClock();
+        ManualResetEventSlim signal = new(false);
+        using IClockIntervalTimer timer = clock.RegisterTimer(ShortDelay + Duration.FromSeconds(5), signal.Set,
+            cancellationToken: TestContext.Current.CancellationToken);
+        timer.Stop().Should().BeTrue();
+        timer.Change(ShortDelay).Should().BeTrue();
+        signal.Wait(ShortDelay.ToTimeSpan(), TestContext.Current.CancellationToken).Should().BeFalse();
+        timer.Start().Should().BeTrue();
+        signal.Wait(FirstCallbackWaitTimeout, TestContext.Current.CancellationToken).Should().BeTrue();
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies a non-positive repeat period is treated as one-shot (fires once, Completes,
+    ///   <see cref="IClockIntervalTimer.IsRepeating"/> is false).
+    /// </summary>
+    /// <param name="repeatMilliseconds">
+    ///   Repeat period in milliseconds; negative values map to one-shot.
+    /// </param>
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(-50)]
+    public void RegisterTimer_NonPositiveRepeat_IsOneShotCompletedAfterOneFire (int repeatMilliseconds)
+    {
+        IPrimeClock clock = new PrimeClock();
+        int invokeCount = 0;
+        ManualResetEventSlim signal = new(false);
+        Duration repeat = Duration.FromMilliseconds(repeatMilliseconds);
+        using IClockIntervalTimer timer = clock.RegisterTimer(ShortDelay, repeat, () =>
+        {
+            Interlocked.Increment(ref invokeCount);
+            signal.Set();
+        }, cancellationToken: TestContext.Current.CancellationToken);
+        timer.IsRepeating.Should().BeFalse();
+        signal.Wait(FirstCallbackWaitTimeout, TestContext.Current.CancellationToken).Should().BeTrue();
+        clock.Sleep(WaitMargin);
+        Volatile.Read(ref invokeCount).Should().Be(1);
+        timer.State.Should().Be(TimerState.Completed);
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies Infinite repeat period registers as one-shot and Completes after a single fire.
+    /// </summary>
+    [Fact]
+    public void RegisterTimer_InfiniteRepeat_IsOneShotCompletedAfterOneFire ()
+    {
+        IPrimeClock clock = new PrimeClock();
+        int invokeCount = 0;
+        ManualResetEventSlim signal = new(false);
+        using IClockIntervalTimer timer = clock.RegisterTimer(ShortDelay, InfiniteDuration, () =>
+        {
+            Interlocked.Increment(ref invokeCount);
+            signal.Set();
+        }, cancellationToken: TestContext.Current.CancellationToken);
+        timer.IsRepeating.Should().BeFalse();
+        signal.Wait(FirstCallbackWaitTimeout, TestContext.Current.CancellationToken).Should().BeTrue();
+        clock.Sleep(WaitMargin);
+        Volatile.Read(ref invokeCount).Should().Be(1);
+        timer.State.Should().Be(TimerState.Completed);
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies one-shot <see cref="IClockIntervalTimer.Change(Duration)"/> keeps the timer non-repeating
+    ///   after reschedule (Infinite/sentinel mapping on the single-arg Change path).
+    /// </summary>
+    [Fact]
+    public void RegisterTimer_OneShot_ChangeInterval_RemainsNonRepeating ()
+    {
+        IPrimeClock clock = new PrimeClock();
+        int invokeCount = 0;
+        ManualResetEventSlim signal = new(false);
+        using IClockIntervalTimer timer = clock.RegisterTimer(ShortDelay + Duration.FromSeconds(2), () =>
+        {
+            Interlocked.Increment(ref invokeCount);
+            signal.Set();
+        }, cancellationToken: TestContext.Current.CancellationToken);
+        timer.IsRepeating.Should().BeFalse();
+        timer.Change(ShortDelay).Should().BeTrue();
+        timer.IsRepeating.Should().BeFalse();
+        signal.Wait(FirstCallbackWaitTimeout, TestContext.Current.CancellationToken).Should().BeTrue();
+        clock.Sleep(WaitMargin);
+        Volatile.Read(ref invokeCount).Should().Be(1);
+        timer.State.Should().Be(TimerState.Completed);
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies <see cref="IClockIntervalTimer.Change(Duration, Duration)"/> with Infinite repeat keeps
+    ///   one-shot semantics after Change.
+    /// </summary>
+    [Fact]
+    public void RegisterTimer_ChangeNextAndInfiniteRepeat_RemainsOneShot ()
+    {
+        IPrimeClock clock = new PrimeClock();
+        int invokeCount = 0;
+        ManualResetEventSlim signal = new(false);
+        using IClockIntervalTimer timer = clock.RegisterTimer(ShortDelay + Duration.FromSeconds(2), () =>
+        {
+            Interlocked.Increment(ref invokeCount);
+            signal.Set();
+        }, cancellationToken: TestContext.Current.CancellationToken);
+        timer.Change(ShortDelay, InfiniteDuration).Should().BeTrue();
+        timer.IsRepeating.Should().BeFalse();
+        signal.Wait(FirstCallbackWaitTimeout, TestContext.Current.CancellationToken).Should().BeTrue();
+        clock.Sleep(WaitMargin);
+        Volatile.Read(ref invokeCount).Should().Be(1);
+        timer.State.Should().Be(TimerState.Completed);
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies Dispose twice is idempotent and subsequent Start/Change/Enabled throw
+    ///   <see cref="ObjectDisposedException"/>.
+    /// </summary>
+    [Fact]
+    public void RegisterTimer_DisposeTwice_IsIdempotentAndMembersThrowObjectDisposedException ()
+    {
+        IPrimeClock clock = new PrimeClock();
+        IClockIntervalTimer timer = clock.RegisterTimer(ShortDelay + Duration.FromSeconds(2), () => { },
+            cancellationToken: TestContext.Current.CancellationToken);
+        timer.Dispose();
+        timer.Dispose();
+        timer.State.Should().Be(TimerState.Disposed);
+        timer.IsActive.Should().BeFalse();
+        timer.Enabled.Should().BeFalse();
+        Action change = () => timer.Change(ShortDelay);
+        Action start = () => timer.Start();
+        Action setEnabled = () => timer.Enabled = true;
+        change.Should().Throw<ObjectDisposedException>();
+        start.Should().Throw<ObjectDisposedException>();
+        setEnabled.Should().Throw<ObjectDisposedException>();
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies <see cref="IAsyncDisposable.DisposeAsync"/> reaches the same disposed contract as Dispose.
+    /// </summary>
+    [Fact]
+    public async Task RegisterTimer_DisposeAsync_MembersThrowObjectDisposedException ()
+    {
+        IPrimeClock clock = new PrimeClock();
+        IClockIntervalTimer timer = clock.RegisterTimer(ShortDelay + Duration.FromSeconds(2), () => { },
+            cancellationToken: TestContext.Current.CancellationToken);
+        await timer.DisposeAsync();
+        timer.State.Should().Be(TimerState.Disposed);
+        Action change = () => timer.Change(ShortDelay);
+        Action start = () => timer.Start();
+        Action setEnabled = () => timer.Enabled = true;
+        change.Should().Throw<ObjectDisposedException>();
+        start.Should().Throw<ObjectDisposedException>();
+        setEnabled.Should().Throw<ObjectDisposedException>();
+    }
+    //----------------------------------------------------------------------------
+
+    #endregion Enabled / Stop / Dispose lifecycle
+
     #region Properties
 
     /// <summary>
@@ -1015,6 +1232,509 @@ public class UsingIPrimeClockIntervalTimers : UnitTestBase
     //----------------------------------------------------------------------------
 
     #endregion Properties
+
+    #region FakeClock lifecycle / schedule / metrics
+
+    /// <summary>
+    ///   Wait budget for FakeClock reflected-tick and AsyncLocal coordination.
+    /// </summary>
+    private static readonly TimeSpan ThreadSyncWaitMargin = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    ///   Fixed UTC instant used by FakeClock interval scenarios.
+    /// </summary>
+    private static readonly Instant FakeUtcMorning = Instant.FromUtc(2025, 6, 15, 10, 0, 0);
+
+    /// <summary>
+    ///   Creates a repeating interval registration against <paramref name="fake"/> with a long initial delay
+    ///   so only reflected <c>OnTimerTick</c> drives fires.
+    /// </summary>
+    /// <param name="fake">Virtual clock.</param>
+    /// <param name="callback">User callback.</param>
+    /// <param name="options">Optional interval options.</param>
+    /// <returns>The armed registration.</returns>
+    private static IClockIntervalTimer CreateRepeatingForReflectedTick (FakeClock fake, Action callback,
+        IntervalTimerOptions? options = null)
+    {
+        IPrimeClock clock = new PrimeClock(fake, DateTimeZone.Utc);
+        return clock.RegisterTimer(Duration.FromHours(24), Duration.FromHours(1), callback,
+            TestContext.Current.CancellationToken, timerOptions: options);
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Regression: after the first synchronous interval tick, <see cref="IClockIntervalTimer.TimeUntilNextCallback"/>
+    ///   must reflect the full repeat interval (not a spurious sub-interval).
+    /// </summary>
+    [Fact]
+    public void RegisterTimer_Repeating_AfterFirstCallback_TimeUntilNextReflectsFullRepeat ()
+    {
+        FakeClock fake = new(FakeUtcMorning);
+        using ManualResetEventSlim entered = new(false);
+        using IClockIntervalTimer timer = CreateRepeatingForReflectedTick(fake, entered.Set);
+        MethodInfo onTimerTick = ClockTimerRegistrationTestReflection.GetIntervalOnTimerTickMethod(
+            typeof(ClockIntervalTimerRegistration));
+        onTimerTick.Invoke(timer, [null]);
+        entered.Wait(ThreadSyncWaitMargin, TestContext.Current.CancellationToken).Should().BeTrue();
+        long msUntilNext = timer.TimeUntilNextCallback;
+        long minExpected = (long)Duration.FromMinutes(55).TotalMilliseconds;
+        long maxExpected = (long)(Duration.FromHours(1) + Duration.FromMinutes(5)).TotalMilliseconds;
+        msUntilNext.Should().BeInRange(minExpected, maxExpected);
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies Cancel then a further reflected <c>OnTimerTick</c> does not invoke and Start returns false.
+    /// </summary>
+    [Fact]
+    public void Repeating_CancelThenOnTimerTick_DoesNotInvokeAndStartReturnsFalse ()
+    {
+        FakeClock fake = new(FakeUtcMorning);
+        int invokeCount = 0;
+        using IClockIntervalTimer timer = CreateRepeatingForReflectedTick(fake,
+            () => Interlocked.Increment(ref invokeCount));
+        timer.Cancel();
+        timer.State.Should().Be(TimerState.Cancelled);
+        MethodInfo onTimerTick = ClockTimerRegistrationTestReflection.GetIntervalOnTimerTickMethod(
+            typeof(ClockIntervalTimerRegistration));
+        onTimerTick.Invoke(timer, [null]);
+        Volatile.Read(ref invokeCount).Should().Be(0);
+        timer.Start().Should().BeFalse();
+        timer.IsActive.Should().BeFalse();
+        timer.Enabled.Should().BeFalse();
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies Stop then a further reflected <c>OnTimerTick</c> does not invoke; Stop when already disabled
+    ///   returns false; Start restores Active.
+    /// </summary>
+    [Fact]
+    public void Repeating_StopThenOnTimerTick_DoesNotInvoke_StopWhenDisabledReturnsFalse ()
+    {
+        FakeClock fake = new(FakeUtcMorning);
+        int invokeCount = 0;
+        using IClockIntervalTimer timer = CreateRepeatingForReflectedTick(fake,
+            () => Interlocked.Increment(ref invokeCount));
+        timer.Stop().Should().BeTrue();
+        timer.State.Should().Be(TimerState.Disabled);
+        timer.IsActive.Should().BeTrue();
+        MethodInfo onTimerTick = ClockTimerRegistrationTestReflection.GetIntervalOnTimerTickMethod(
+            typeof(ClockIntervalTimerRegistration));
+        onTimerTick.Invoke(timer, [null]);
+        Volatile.Read(ref invokeCount).Should().Be(0);
+        timer.Stop().Should().BeFalse();
+        timer.Start().Should().BeTrue();
+        timer.State.Should().Be(TimerState.Active);
+        onTimerTick.Invoke(timer, [null]);
+        Volatile.Read(ref invokeCount).Should().Be(1);
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies Dispose then a further reflected <c>OnTimerTick</c> does not invoke (dispose skip leg).
+    /// </summary>
+    [Fact]
+    public void Repeating_DisposeThenOnTimerTick_DoesNotInvoke ()
+    {
+        FakeClock fake = new(FakeUtcMorning);
+        int invokeCount = 0;
+        IClockIntervalTimer timer = CreateRepeatingForReflectedTick(fake,
+            () => Interlocked.Increment(ref invokeCount));
+        timer.Dispose();
+        MethodInfo onTimerTick = ClockTimerRegistrationTestReflection.GetIntervalOnTimerTickMethod(
+            typeof(ClockIntervalTimerRegistration));
+        onTimerTick.Invoke(timer, [null]);
+        Volatile.Read(ref invokeCount).Should().Be(0);
+        timer.State.Should().Be(TimerState.Disposed);
+        timer.IsActive.Should().BeFalse();
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies Enabled=false alone causes reflected <c>OnTimerTick</c> to skip user invoke (!InternalEnabled skip leg).
+    /// </summary>
+    [Fact]
+    public void Repeating_EnabledFalseThenOnTimerTick_DoesNotInvoke ()
+    {
+        FakeClock fake = new(FakeUtcMorning);
+        int invokeCount = 0;
+        using IClockIntervalTimer timer = CreateRepeatingForReflectedTick(fake,
+            () => Interlocked.Increment(ref invokeCount));
+        timer.Enabled = false;
+        timer.State.Should().Be(TimerState.Disabled);
+        MethodInfo onTimerTick = ClockTimerRegistrationTestReflection.GetIntervalOnTimerTickMethod(
+            typeof(ClockIntervalTimerRegistration));
+        onTimerTick.Invoke(timer, [null]);
+        Volatile.Read(ref invokeCount).Should().Be(0);
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies DisposeAsync then reflected <c>OnTimerTick</c> does not invoke and Change throws ODE.
+    /// </summary>
+    [Fact]
+    public async Task Repeating_DisposeAsyncThenOnTimerTick_DoesNotInvoke ()
+    {
+        FakeClock fake = new(FakeUtcMorning);
+        int invokeCount = 0;
+        IClockIntervalTimer timer = CreateRepeatingForReflectedTick(fake,
+            () => Interlocked.Increment(ref invokeCount));
+        await timer.DisposeAsync();
+        MethodInfo onTimerTick = ClockTimerRegistrationTestReflection.GetIntervalOnTimerTickMethod(
+            typeof(ClockIntervalTimerRegistration));
+        onTimerTick.Invoke(timer, [null]);
+        Volatile.Read(ref invokeCount).Should().Be(0);
+        Action change = () => timer.Change(Duration.FromHours(1));
+        change.Should().Throw<ObjectDisposedException>();
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies default Capture execution context flows AsyncLocal into a child Task started from a
+    ///   ContextAction callback invoked via reflected <c>OnTimerTick</c>.
+    /// </summary>
+    [Fact]
+    public void Register_CaptureContext_AsyncLocalFlowsToChildTaskFromCallback ()
+    {
+        FakeClock fake = new(FakeUtcMorning);
+        IPrimeClock clock = new PrimeClock(fake, DateTimeZone.Utc);
+        AsyncLocal<string> ambient = new();
+        ambient.Value = "captured-value";
+        string? observedInChild = null;
+        using ManualResetEventSlim done = new(false);
+        using IClockIntervalTimer timer = clock.RegisterTimer(Duration.FromHours(24),
+            _ =>
+            {
+                Task child = Task.Run(() => observedInChild = ambient.Value);
+                child.Wait(ThreadSyncWaitMargin).Should().BeTrue();
+                done.Set();
+            },
+            TestContext.Current.CancellationToken);
+        MethodInfo onTimerTick = ClockTimerRegistrationTestReflection.GetIntervalOnTimerTickMethod(
+            typeof(ClockIntervalTimerRegistration));
+        onTimerTick.Invoke(timer, [null]);
+        done.Wait(ThreadSyncWaitMargin, TestContext.Current.CancellationToken).Should().BeTrue();
+        observedInChild.Should().Be("captured-value");
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies Unsafe option suppresses AsyncLocal flow into a child Task started from the callback
+    ///   while still invoking the user callback.
+    /// </summary>
+    [Fact]
+    public void Register_UnsafeOption_AsyncLocalDoesNotFlowToChildTaskFromCallback ()
+    {
+        FakeClock fake = new(FakeUtcMorning);
+        IPrimeClock clock = new PrimeClock(fake, DateTimeZone.Utc);
+        AsyncLocal<string> ambient = new();
+        ambient.Value = "should-not-flow";
+        string? observedInChild = "sentinel";
+        using ManualResetEventSlim done = new(false);
+        IntervalTimerOptions options = new()
+        {
+            CallbackExecutionContext = TimerCallbackExecutionContext.Unsafe
+        };
+        using IClockIntervalTimer timer = clock.RegisterTimer(Duration.FromHours(24),
+            _ =>
+            {
+                Task child = Task.Run(() => observedInChild = ambient.Value);
+                child.Wait(ThreadSyncWaitMargin).Should().BeTrue();
+                done.Set();
+            },
+            TestContext.Current.CancellationToken,
+            timerOptions: options);
+        MethodInfo onTimerTick = ClockTimerRegistrationTestReflection.GetIntervalOnTimerTickMethod(
+            typeof(ClockIntervalTimerRegistration));
+        onTimerTick.Invoke(timer, [null]);
+        done.Wait(ThreadSyncWaitMargin, TestContext.Current.CancellationToken).Should().BeTrue();
+        observedInChild.Should().BeNull();
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies Capture + ContextActionWithToken still flows AsyncLocal and receives the registration token.
+    /// </summary>
+    [Fact]
+    public void Register_CaptureContext_ContextActionWithToken_AsyncLocalFlowsAndReceivesToken ()
+    {
+        FakeClock fake = new(FakeUtcMorning);
+        IPrimeClock clock = new PrimeClock(fake, DateTimeZone.Utc);
+        using CancellationTokenSource cts = new();
+        AsyncLocal<int> ambient = new();
+        ambient.Value = 42;
+        int? observedInChild = null;
+        CancellationToken? receivedToken = null;
+        using ManualResetEventSlim done = new(false);
+        using IClockIntervalTimer timer = new ClockIntervalTimerRegistration(clock,
+            TimeSpan.FromHours(24),
+            Timeout.InfiniteTimeSpan,
+            TimerCallbackKind.ContextActionWithToken,
+            (Action<ClockTimerCallbackContext, CancellationToken>)((_, token) =>
+            {
+                receivedToken = token;
+                Task child = Task.Run(() => observedInChild = ambient.Value);
+                child.Wait(ThreadSyncWaitMargin).Should().BeTrue();
+                done.Set();
+            }),
+            null,
+            null,
+            cts.Token);
+        MethodInfo onTimerTick = ClockTimerRegistrationTestReflection.GetIntervalOnTimerTickMethod(
+            typeof(ClockIntervalTimerRegistration));
+        onTimerTick.Invoke(timer, [null]);
+        done.Wait(ThreadSyncWaitMargin, TestContext.Current.CancellationToken).Should().BeTrue();
+        observedInChild.Should().Be(42);
+        receivedToken.Should().NotBeNull();
+        receivedToken!.Value.Should().Be(cts.Token);
+    }
+    //----------------------------------------------------------------------------
+
+#pragma warning disable xUnit1031 // Overlap holds OnTimerTick on a worker; parent drives release.
+#pragma warning disable xUnit1051 // Coordination waits use CancellationToken.None so teardown cannot strand callbacks.
+
+    /// <summary>
+    ///   Verifies ResetIntervalBeforeCallback overlap keeps CallbacksProcessing true while CallbacksRunning &gt; 0,
+    ///   and that cancel mid-overlap clears CallbacksProcessing.
+    /// </summary>
+    [Fact]
+    public void Repeating_ResetBefore_OverlappingOnTimerTick_CallbacksProcessingTrueUntilCancel ()
+    {
+        FakeClock fake = new(FakeUtcMorning);
+        IntervalTimerOptions options = new() { ResetIntervalBeforeCallback = true };
+        using CallbackAssertionCapture callbackAssertions = new();
+        using ManualResetEventSlim firstEntered = new(false);
+        using ManualResetEventSlim secondEntered = new(false);
+        using ManualResetEventSlim releaseCallbacks = new(false);
+        int invokeCount = 0;
+        using IClockIntervalTimer timer = CreateRepeatingForReflectedTick(fake, CallbackAction, options);
+        MethodInfo onTimerTick = ClockTimerRegistrationTestReflection.GetIntervalOnTimerTickMethod(
+            typeof(ClockIntervalTimerRegistration));
+        Task firstTickWork = Task.Run(() => onTimerTick.Invoke(timer, [null]));
+        firstEntered.Wait(ThreadSyncWaitMargin, CancellationToken.None).Should().BeTrue();
+        timer.CallbacksProcessing.Should().BeTrue();
+        Task secondTickWork = Task.Run(() => onTimerTick.Invoke(timer, [null]));
+        secondEntered.Wait(ThreadSyncWaitMargin, CancellationToken.None).Should().BeTrue();
+        timer.CallbacksProcessing.Should().BeTrue();
+        timer.State.Should().Be(TimerState.RepeatProcessingCallback);
+        timer.Cancel();
+        timer.CallbacksProcessing.Should().BeFalse();
+        releaseCallbacks.Set();
+        firstTickWork.Wait(ThreadSyncWaitMargin).Should().BeTrue();
+        secondTickWork.Wait(ThreadSyncWaitMargin).Should().BeTrue();
+        Volatile.Read(ref invokeCount).Should().Be(2);
+        callbackAssertions.ThrowIfRecorded();
+        return;
+
+        void CallbackAction ()
+        {
+            int n = Interlocked.Increment(ref invokeCount);
+            if (n == 1)
+                firstEntered.Set();
+            else
+                secondEntered.Set();
+            callbackAssertions.Record(() =>
+                releaseCallbacks.Wait(ThreadSyncWaitMargin, CancellationToken.None).Should().BeTrue());
+        }
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies incomplete SimpleAsync hold then complete schedules the next tick only after
+    ///   completion when ResetIntervalBeforeCallback is false (TimeUntilNext stays unset until complete).
+    /// </summary>
+    [Fact]
+    public void RepeatingAsync_IncompleteThenComplete_NextTickAfterCallbackCompletes ()
+    {
+        FakeClock fake = new(FakeUtcMorning);
+        IPrimeClock clock = new PrimeClock(fake, DateTimeZone.Utc);
+        using ManualResetEventSlim enteredFirst = new(false);
+        using ManualResetEventSlim enteredSecond = new(false);
+        TaskCompletionSource<object?> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int invokeCount = 0;
+        Func<CancellationToken, ValueTask> run = async _ =>
+        {
+            int n = Interlocked.Increment(ref invokeCount);
+            if (n == 1)
+            {
+                enteredFirst.Set();
+                await completion.Task.ConfigureAwait(false);
+                return;
+            }
+
+            enteredSecond.Set();
+        };
+        using IClockIntervalTimer timer = new ClockIntervalTimerRegistration(clock,
+            TimeSpan.FromHours(24),
+            TimeSpan.FromHours(1),
+            TimerCallbackKind.SimpleAsync,
+            run,
+            null,
+            null,
+            TestContext.Current.CancellationToken);
+        MethodInfo onTimerTick = ClockTimerRegistrationTestReflection.GetIntervalOnTimerTickMethod(
+            typeof(ClockIntervalTimerRegistration));
+        Task firstTickWork = Task.Run(() => onTimerTick.Invoke(timer, [null]));
+        enteredFirst.Wait(ThreadSyncWaitMargin, CancellationToken.None).Should().BeTrue();
+        timer.TimeUntilNextCallback.Should().Be(-1,
+            "reset-before false clears next marker until async completion reschedules");
+        completion.SetResult(null);
+        firstTickWork.Wait(ThreadSyncWaitMargin).Should().BeTrue();
+        SpinWait.SpinUntil(() => !timer.CallbacksProcessing && timer.TimeUntilNextCallback > 0,
+            ThreadSyncWaitMargin).Should().BeTrue();
+        long untilNext = timer.TimeUntilNextCallback;
+        untilNext.Should().BeInRange(
+            (long)Duration.FromMinutes(55).TotalMilliseconds,
+            (long)(Duration.FromHours(1) + Duration.FromMinutes(5)).TotalMilliseconds);
+        onTimerTick.Invoke(timer, [null]);
+        enteredSecond.Wait(ThreadSyncWaitMargin, CancellationToken.None).Should().BeTrue();
+        Volatile.Read(ref invokeCount).Should().Be(2);
+    }
+    //----------------------------------------------------------------------------
+
+#pragma warning restore xUnit1051
+#pragma warning restore xUnit1031
+
+    /// <summary>
+    ///   Verifies ElapsedTime / TimeUntilNextCallback FakeClock boundaries for one-shot and repeating.
+    /// </summary>
+    [Fact]
+    public void IntervalMetrics_FakeClock_ElapsedAndTimeUntilNextBoundaries ()
+    {
+        FakeClock fake = new(FakeUtcMorning);
+        IPrimeClock clock = new PrimeClock(fake, DateTimeZone.Utc);
+        long? elapsedInsideCallback = null;
+        using ManualResetEventSlim oneShotDone = new(false);
+        IClockIntervalTimer? oneShot = null;
+        oneShot = clock.RegisterTimer(Duration.FromHours(24),
+            () =>
+            {
+                elapsedInsideCallback = oneShot!.ElapsedTime;
+                oneShotDone.Set();
+            },
+            TestContext.Current.CancellationToken);
+        using (oneShot)
+        {
+            oneShot.ElapsedTime.Should().Be(-1);
+            oneShot.TimeUntilNextCallback.Should().BeGreaterThan(0);
+            MethodInfo onTimerTick = ClockTimerRegistrationTestReflection.GetIntervalOnTimerTickMethod(
+                typeof(ClockIntervalTimerRegistration));
+            onTimerTick.Invoke(oneShot, [null]);
+            oneShotDone.Wait(ThreadSyncWaitMargin, TestContext.Current.CancellationToken).Should().BeTrue();
+            elapsedInsideCallback.Should().Be(0);
+            oneShot.State.Should().Be(TimerState.Completed);
+            oneShot.TimeUntilNextCallback.Should().Be(-1);
+            // FakeClock not advanced: last == now → ElapsedTime 0 (last >= now boundary).
+            oneShot.ElapsedTime.Should().Be(0);
+
+            using ManualResetEventSlim repeatingDone = new(false);
+            using IClockIntervalTimer repeating = clock.RegisterTimer(Duration.FromHours(24), Duration.FromHours(1),
+                repeatingDone.Set, TestContext.Current.CancellationToken);
+            onTimerTick.Invoke(repeating, [null]);
+            repeatingDone.Wait(ThreadSyncWaitMargin, TestContext.Current.CancellationToken).Should().BeTrue();
+            long untilNext = repeating.TimeUntilNextCallback;
+            untilNext.Should().BeInRange(
+                (long)Duration.FromMinutes(55).TotalMilliseconds,
+                (long)(Duration.FromHours(1) + Duration.FromMinutes(5)).TotalMilliseconds);
+            fake.Advance(Duration.FromHours(2));
+            repeating.TimeUntilNextCallback.Should().Be(0);
+            fake.Advance(Duration.FromMinutes(5));
+            repeating.ElapsedTime.Should().BeGreaterThan(0);
+        }
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies Infinite initial delay does not arm a due timer (TimeUntilNext is -1; no spontaneous fire).
+    /// </summary>
+    [Fact]
+    public void RegisterTimer_InfiniteInitialDelay_DoesNotArmDueTimer ()
+    {
+        FakeClock fake = new(FakeUtcMorning);
+        IPrimeClock clock = new PrimeClock(fake, DateTimeZone.Utc);
+        int invokeCount = 0;
+        using IClockIntervalTimer timer = clock.RegisterTimer(InfiniteDuration,
+            () => Interlocked.Increment(ref invokeCount),
+            TestContext.Current.CancellationToken);
+        timer.TimeUntilNextCallback.Should().Be(-1);
+        timer.State.Should().Be(TimerState.Active);
+        fake.Advance(Duration.FromHours(48));
+        Volatile.Read(ref invokeCount).Should().Be(0);
+        timer.Change(Duration.FromHours(1)).Should().BeTrue();
+        timer.TimeUntilNextCallback.Should().BeGreaterThan(0);
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies negative next delay via Change does not update the armed due time (ScheduleNext no-op).
+    /// </summary>
+    [Fact]
+    public void Change_NegativeNextDelay_DoesNotUpdateSchedule ()
+    {
+        FakeClock fake = new(FakeUtcMorning);
+        using IClockIntervalTimer timer = CreateRepeatingForReflectedTick(fake, static () => { });
+        timer.Change(Duration.FromHours(3), Duration.FromHours(1)).Should().BeTrue();
+        long before = timer.TimeUntilNextCallback;
+        before.Should().BeGreaterThan((long)Duration.FromHours(2).TotalMilliseconds);
+        timer.Change(Duration.FromMilliseconds(-1), Duration.FromHours(1)).Should().BeTrue();
+        timer.TimeUntilNextCallback.Should().Be(before);
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies ContextAsync one-shot completes after sync-complete ValueTask (async-kind Logical 494 with SimpleAsync).
+    /// </summary>
+    [Fact]
+    public void ClockIntervalTimerRegistration_ContextAsync_SyncComplete_CompletesOneShot ()
+    {
+        FakeClock fake = new(FakeUtcMorning);
+        IPrimeClock clock = new PrimeClock(fake, DateTimeZone.Utc);
+        using ManualResetEventSlim done = new(false);
+        using IClockIntervalTimer timer = new ClockIntervalTimerRegistration(clock,
+            TimeSpan.FromHours(24),
+            Timeout.InfiniteTimeSpan,
+            TimerCallbackKind.ContextAsync,
+            (Func<ClockTimerCallbackContext, CancellationToken, ValueTask>)((_, _) =>
+            {
+                done.Set();
+                return default;
+            }),
+            null,
+            null,
+            TestContext.Current.CancellationToken);
+        MethodInfo onTimerTick = ClockTimerRegistrationTestReflection.GetIntervalOnTimerTickMethod(
+            typeof(ClockIntervalTimerRegistration));
+        onTimerTick.Invoke(timer, [null]);
+        done.Wait(ThreadSyncWaitMargin, TestContext.Current.CancellationToken).Should().BeTrue();
+        timer.State.Should().Be(TimerState.Completed);
+        timer.IsRepeating.Should().BeFalse();
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies registering with an already-cancelled token never fires on reflected tick.
+    /// </summary>
+    [Fact]
+    public void RegisterTimer_AlreadyCancelledToken_OnTimerTickDoesNotInvoke ()
+    {
+        FakeClock fake = new(FakeUtcMorning);
+        IPrimeClock clock = new PrimeClock(fake, DateTimeZone.Utc);
+        using CancellationTokenSource cts = new();
+        cts.Cancel();
+        int invokeCount = 0;
+        using IClockIntervalTimer timer = clock.RegisterTimer(Duration.FromHours(24),
+            () => Interlocked.Increment(ref invokeCount),
+            cts.Token);
+        timer.State.Should().Be(TimerState.Cancelled);
+        MethodInfo onTimerTick = ClockTimerRegistrationTestReflection.GetIntervalOnTimerTickMethod(
+            typeof(ClockIntervalTimerRegistration));
+        onTimerTick.Invoke(timer, [null]);
+        Volatile.Read(ref invokeCount).Should().Be(0);
+    }
+    //----------------------------------------------------------------------------
+
+    #endregion FakeClock lifecycle / schedule / metrics
 }
 //################################################################################
 
