@@ -81,6 +81,27 @@ public class UsingPrimeClockNodaTimerExtensions : UnitTestBase
     }
 
     /// <summary>
+    ///   Verifies context-only <see cref="PrimeClockNodaTimerExtensions.RegisterTimer(IPrimeClock, Duration, Action{ClockTimerCallbackContext}, CancellationToken, object?, bool, IntervalTimerOptions?)"/>
+    ///   with <c>repeat:false</c> fires once only after a second equal-interval Advance.
+    /// </summary>
+    [Fact]
+    public void RegisterTimer_ContextOnlyRepeatFalse_AfterSecondAdvance_FiresOnlyOnce ()
+    {
+        IPrimeTestClock clock = new PrimeTestClock(Instant.FromUtc(2025, 1, 1, 0, 0, 0));
+        int fired = 0;
+
+        using IClockIntervalTimer timer = clock.RegisterTimer(Duration.FromMinutes(5), _ => fired++,
+            CancellationToken.None, repeat: false);
+
+        timer.IsRepeating.Should().BeFalse();
+        clock.Advance(Duration.FromMinutes(5));
+        clock.Advance(Duration.FromMinutes(5));
+
+        fired.Should().Be(1);
+        timer.IsRepeating.Should().BeFalse();
+    }
+
+    /// <summary>
     ///   Verifies that the token-only async overload forwards the registration token and repeats.
     /// </summary>
     [Fact]
@@ -165,6 +186,66 @@ public class UsingPrimeClockNodaTimerExtensions : UnitTestBase
         receivedToken.Should().NotBeNull();
         receivedToken!.Value.Should().Be(cts.Token);
         timer.IsRepeating.Should().BeTrue();
+    }
+
+    /// <summary>
+    ///   Verifies context+token <see cref="PrimeClockNodaTimerExtensions.RegisterTimer(IPrimeClock, Duration, Action{ClockTimerCallbackContext, CancellationToken}, CancellationToken, object?, bool, IntervalTimerOptions?)"/>
+    ///   with <c>repeat:false</c> fires once only after a second equal-interval Advance.
+    /// </summary>
+    [Fact]
+    public void RegisterTimer_ContextAndTokenRepeatFalse_AfterSecondAdvance_FiresOnlyOnce ()
+    {
+        IPrimeTestClock clock = new PrimeTestClock(Instant.FromUtc(2025, 1, 1, 0, 0, 0));
+        using CancellationTokenSource cts = new();
+        int fired = 0;
+
+        using IClockIntervalTimer timer = clock.RegisterTimer(Duration.FromMinutes(5), (_, _) => fired++,
+            cts.Token, state: null, repeat: false);
+
+        timer.IsRepeating.Should().BeFalse();
+        clock.Advance(Duration.FromMinutes(5));
+        clock.Advance(Duration.FromMinutes(5));
+
+        fired.Should().Be(1);
+        timer.IsRepeating.Should().BeFalse();
+    }
+
+    /// <summary>
+    ///   Verifies Context+token <see cref="PrimeClockNodaTimerExtensions.RegisterAsyncTimer(IPrimeClock, Duration, Func{ClockTimerCallbackContext, CancellationToken, ValueTask}, CancellationToken, object?, bool, IntervalTimerOptions?)"/>
+    ///   maps <c>repeat:false</c> to one-shot and <c>repeat:true</c> to multi-fire under Advance.
+    /// </summary>
+    /// <param name="repeat">
+    ///   Whether the registration should repeat using the callback interval.
+    /// </param>
+    /// <param name="expectedFires">
+    ///   Expected callback count after due Advance plus one further interval Advance.
+    /// </param>
+    /// <param name="expectedIsRepeating">
+    ///   Expected <see cref="IClockIntervalTimer.IsRepeating"/> after registration.
+    /// </param>
+    [Theory]
+    [InlineData(false, 1, false)]
+    [InlineData(true, 2, true)]
+    public void RegisterAsyncTimer_ContextAndToken_WithRepeatFlag_FiresExpectedCount (
+        bool repeat, int expectedFires, bool expectedIsRepeating)
+    {
+        IPrimeTestClock clock = new PrimeTestClock(Instant.FromUtc(2025, 1, 1, 0, 0, 0));
+        using CancellationTokenSource cts = new();
+        int fired = 0;
+
+        using IClockIntervalTimer timer = clock.RegisterAsyncTimer(Duration.FromMinutes(5), (_, _) =>
+        {
+            fired++;
+            return default;
+        }, cts.Token, repeat: repeat);
+
+        timer.IsRepeating.Should().Be(expectedIsRepeating);
+
+        clock.Advance(Duration.FromMinutes(5));
+        clock.Advance(Duration.FromMinutes(5));
+
+        fired.Should().Be(expectedFires);
+        timer.IsRepeating.Should().Be(expectedIsRepeating);
     }
 
     /// <summary>

@@ -55,6 +55,26 @@ public class UsingPrimeClockTimerExtensions : UnitTestBase
     }
 
     /// <summary>
+    ///   Verifies Action <see cref="PrimeClockTimerExtensions.RegisterTimer(IPrimeClock, TimeSpan, Action, CancellationToken, bool, IntervalTimerOptions?)"/>
+    ///   with <c>repeat:false</c> fires once only after a second equal-interval Advance.
+    /// </summary>
+    [Fact]
+    public void RegisterTimer_ActionRepeatFalse_AfterSecondAdvance_FiresOnlyOnce ()
+    {
+        IPrimeTestClock clock = new PrimeTestClock(Instant.FromUtc(2025, 1, 1, 0, 0, 0));
+        int fired = 0;
+
+        using IClockIntervalTimer timer = clock.RegisterTimer(TimeSpan.FromMinutes(5), () => fired++, CancellationToken.None, repeat: false);
+
+        timer.IsRepeating.Should().BeFalse();
+        clock.Advance(Duration.FromMinutes(5));
+        clock.Advance(Duration.FromMinutes(5));
+
+        fired.Should().Be(1);
+        timer.IsRepeating.Should().BeFalse();
+    }
+
+    /// <summary>
     ///   Verifies that the context/token overload forwards callback state, registration, and token.
     /// </summary>
     [Fact]
@@ -80,6 +100,41 @@ public class UsingPrimeClockTimerExtensions : UnitTestBase
         receivedTimer.Should().BeSameAs(timer);
         receivedToken.Should().NotBeNull();
         receivedToken!.Value.Should().Be(cts.Token);
+    }
+
+    /// <summary>
+    ///   Verifies Context+token <see cref="PrimeClockTimerExtensions.RegisterTimer(IPrimeClock, TimeSpan, Action{ClockTimerCallbackContext, CancellationToken}, CancellationToken, object?, bool, IntervalTimerOptions?)"/>
+    ///   maps <c>repeat:false</c> to one-shot and <c>repeat:true</c> to multi-fire under Advance.
+    /// </summary>
+    /// <param name="repeat">
+    ///   Whether the registration should repeat using the callback interval.
+    /// </param>
+    /// <param name="expectedFires">
+    ///   Expected callback count after due Advance plus one further interval Advance.
+    /// </param>
+    /// <param name="expectedIsRepeating">
+    ///   Expected <see cref="IClockIntervalTimer.IsRepeating"/> after registration.
+    /// </param>
+    [Theory]
+    [InlineData(false, 1, false)]
+    [InlineData(true, 2, true)]
+    public void RegisterTimer_ContextAndToken_WithRepeatFlag_FiresExpectedCount (
+        bool repeat, int expectedFires, bool expectedIsRepeating)
+    {
+        IPrimeTestClock clock = new PrimeTestClock(Instant.FromUtc(2025, 1, 1, 0, 0, 0));
+        int fired = 0;
+        using CancellationTokenSource cts = new();
+
+        using IClockIntervalTimer timer = clock.RegisterTimer(TimeSpan.FromMinutes(5), (_, _) => fired++,
+            cts.Token, repeat: repeat);
+
+        timer.IsRepeating.Should().Be(expectedIsRepeating);
+
+        clock.Advance(Duration.FromMinutes(5));
+        clock.Advance(Duration.FromMinutes(5));
+
+        fired.Should().Be(expectedFires);
+        timer.IsRepeating.Should().Be(expectedIsRepeating);
     }
 
     /// <summary>
@@ -153,6 +208,31 @@ public class UsingPrimeClockTimerExtensions : UnitTestBase
     }
 
     /// <summary>
+    ///   Verifies token-only <see cref="PrimeClockTimerExtensions.RegisterAsyncTimer(IPrimeClock, TimeSpan, Func{CancellationToken, ValueTask}, CancellationToken, bool, IntervalTimerOptions?)"/>
+    ///   with <c>repeat:false</c> fires once only after a second equal-interval Advance.
+    /// </summary>
+    [Fact]
+    public void RegisterAsyncTimer_TokenOnlyRepeatFalse_AfterSecondAdvance_FiresOnlyOnce ()
+    {
+        IPrimeTestClock clock = new PrimeTestClock(Instant.FromUtc(2025, 1, 1, 0, 0, 0));
+        using CancellationTokenSource cts = new();
+        int fired = 0;
+
+        using IClockIntervalTimer timer = clock.RegisterAsyncTimer(TimeSpan.FromMinutes(5), _ =>
+        {
+            fired++;
+            return default;
+        }, cts.Token, repeat: false);
+
+        timer.IsRepeating.Should().BeFalse();
+        clock.Advance(Duration.FromMinutes(5));
+        clock.Advance(Duration.FromMinutes(5));
+
+        fired.Should().Be(1);
+        timer.IsRepeating.Should().BeFalse();
+    }
+
+    /// <summary>
     ///   Verifies that the async overload with context and cancellation token forwards state, registration, and token.
     /// </summary>
     [Fact]
@@ -202,6 +282,44 @@ public class UsingPrimeClockTimerExtensions : UnitTestBase
 
         fired.Should().Be(2);
         timer.IsRepeating.Should().BeTrue();
+    }
+
+    /// <summary>
+    ///   Verifies Context+token <see cref="PrimeClockTimerExtensions.RegisterAsyncTimer(IPrimeClock, TimeSpan, Func{ClockTimerCallbackContext, CancellationToken, ValueTask}, CancellationToken, object?, bool, IntervalTimerOptions?)"/>
+    ///   maps <c>repeat:false</c> to one-shot and <c>repeat:true</c> to multi-fire under Advance.
+    /// </summary>
+    /// <param name="repeat">
+    ///   Whether the registration should repeat using the callback interval.
+    /// </param>
+    /// <param name="expectedFires">
+    ///   Expected callback count after due Advance plus one further interval Advance.
+    /// </param>
+    /// <param name="expectedIsRepeating">
+    ///   Expected <see cref="IClockIntervalTimer.IsRepeating"/> after registration.
+    /// </param>
+    [Theory]
+    [InlineData(false, 1, false)]
+    [InlineData(true, 2, true)]
+    public void RegisterAsyncTimer_ContextAndToken_WithRepeatFlag_FiresExpectedCount (
+        bool repeat, int expectedFires, bool expectedIsRepeating)
+    {
+        IPrimeTestClock clock = new PrimeTestClock(Instant.FromUtc(2025, 1, 1, 0, 0, 0));
+        using CancellationTokenSource cts = new();
+        int fired = 0;
+
+        using IClockIntervalTimer timer = clock.RegisterAsyncTimer(TimeSpan.FromMinutes(5), (_, _) =>
+        {
+            fired++;
+            return default;
+        }, cts.Token, repeat: repeat);
+
+        timer.IsRepeating.Should().Be(expectedIsRepeating);
+
+        clock.Advance(Duration.FromMinutes(5));
+        clock.Advance(Duration.FromMinutes(5));
+
+        fired.Should().Be(expectedFires);
+        timer.IsRepeating.Should().Be(expectedIsRepeating);
     }
 
     /// <summary>

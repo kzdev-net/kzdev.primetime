@@ -198,6 +198,53 @@ public class UsingPrimeClockTimeProviderAdapter : UnitTestBase
     //----------------------------------------------------------------------------
 
     /// <summary>
+    ///   Period cases for CreateTimer one-shot vs repeating predicate coverage.
+    /// </summary>
+    public static TheoryData<string, TimeSpan, int> CreateTimerPeriodMatrixCases =>
+        new()
+        {
+            { "Infinite", Timeout.InfiniteTimeSpan, 1 },
+            { "Negative", TimeSpan.FromSeconds(-1), 1 },
+            { "Zero", TimeSpan.Zero, 1 },
+            { "Positive", TimeSpan.FromMinutes(5), 3 },
+        };
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies CreateTimer maps Infinite / negative / zero periods to one-shot fire counts
+    ///   and positive period to repeating fire counts under virtual Advance.
+    /// </summary>
+    /// <param name="caseName">
+    ///   Descriptive period case name for test output.
+    /// </param>
+    /// <param name="period">
+    ///   The CreateTimer period argument under test.
+    /// </param>
+    /// <param name="expectedFires">
+    ///   Expected callback count after due Advance plus two further five-minute Advances.
+    /// </param>
+    [Theory]
+    [MemberData(nameof(CreateTimerPeriodMatrixCases))]
+    public void CreateTimer_WithPeriodCase_AfterDueAndFurtherAdvances_FiresExpectedCount (
+        string caseName, TimeSpan period, int expectedFires)
+    {
+        _ = caseName;
+        Instant initial = Instant.FromUtc(2025, 1, 1, 0, 0, 0);
+        IPrimeTestClock clock = new PrimeTestClock(initial);
+        TimeProvider provider = clock.ToTimeProvider();
+        int fired = 0;
+
+        using ITimer timer = provider.CreateTimer(_ => fired++, null, TimeSpan.FromMinutes(5), period);
+
+        clock.Advance(Duration.FromMinutes(5));
+        clock.Advance(Duration.FromMinutes(5));
+        clock.Advance(Duration.FromMinutes(5));
+
+        fired.Should().Be(expectedFires);
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
     ///   Verifies that a negative period is treated as one-shot by the adapter.
     /// </summary>
     [Fact]
@@ -236,6 +283,55 @@ public class UsingPrimeClockTimeProviderAdapter : UnitTestBase
         fired.Should().Be(0);
         clock.Advance(Duration.FromMinutes(1));
         fired.Should().Be(1);
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Period cases for nested ITimer.Change from a repeating CreateTimer base.
+    /// </summary>
+    public static TheoryData<string, TimeSpan, int> ChangePeriodMatrixCases =>
+        new()
+        {
+            { "Infinite", Timeout.InfiniteTimeSpan, 1 },
+            { "Negative", TimeSpan.FromSeconds(-1), 1 },
+            { "Zero", TimeSpan.Zero, 1 },
+            { "Positive", TimeSpan.FromMinutes(5), 3 },
+        };
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies nested ITimer.Change period mapping from a repeating CreateTimer base so
+    ///   Infinite / negative / zero remain one-shot after Change and positive keeps repeating.
+    /// </summary>
+    /// <param name="caseName">
+    ///   Descriptive period case name for test output.
+    /// </param>
+    /// <param name="changePeriod">
+    ///   The period passed to <see cref="ITimer.Change(TimeSpan, TimeSpan)"/>.
+    /// </param>
+    /// <param name="expectedFires">
+    ///   Expected callback count after Change due Advance plus two further five-minute Advances.
+    /// </param>
+    [Theory]
+    [MemberData(nameof(ChangePeriodMatrixCases))]
+    public void CreateTimer_Change_WithPeriodCase_FromRepeatingBase_FiresExpectedCount (
+        string caseName, TimeSpan changePeriod, int expectedFires)
+    {
+        _ = caseName;
+        Instant initial = Instant.FromUtc(2025, 1, 1, 0, 0, 0);
+        IPrimeTestClock clock = new PrimeTestClock(initial);
+        TimeProvider provider = clock.ToTimeProvider();
+        int fired = 0;
+
+        using ITimer timer = provider.CreateTimer(_ => fired++, null, TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(5));
+
+        timer.Change(TimeSpan.FromMinutes(5), changePeriod).Should().BeTrue();
+
+        clock.Advance(Duration.FromMinutes(5));
+        clock.Advance(Duration.FromMinutes(5));
+        clock.Advance(Duration.FromMinutes(5));
+
+        fired.Should().Be(expectedFires);
     }
     //----------------------------------------------------------------------------
 
