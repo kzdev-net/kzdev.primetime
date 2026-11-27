@@ -339,6 +339,92 @@ public class UsingPrimeClock : UnitTestBase
     }
     //----------------------------------------------------------------------------
 
+    /// <summary>
+    ///   Verifies that the TimeSpan params overload links every supplied token so cancelling only
+    ///   the last (non-first) extra token cancels the combined source (Array.Copy / length±1 pressure).
+    /// </summary>
+    [Fact]
+    public void LinkTimeCancellationToken_TimeSpanParams_ThreeTokens_CancelsWhenOnlyLastExtraTokenCancels ()
+    {
+        IPrimeClock clock = new PrimeClock();
+        using CancellationTokenSource cts1 = new();
+        using CancellationTokenSource cts2 = new();
+        using CancellationTokenSource cts3 = new();
+        using TimeCancellationTokenSource linkedSource =
+            clock.LinkTimeCancellationToken(TimeSpan.FromHours(1), cts1.Token, cts2.Token, cts3.Token);
+        linkedSource.Token.IsCancellationRequested.Should().BeFalse();
+        cts3.Cancel();
+        linkedSource.Token.IsCancellationRequested.Should().BeTrue();
+        cts1.IsCancellationRequested.Should().BeFalse();
+        cts2.IsCancellationRequested.Should().BeFalse();
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies that the int params overload links every supplied token so cancelling only
+    ///   the middle extra token cancels the combined source (Array.Copy / length±1 pressure).
+    /// </summary>
+    [Fact]
+    public void LinkTimeCancellationToken_MillisecondsParams_ThreeTokens_CancelsWhenOnlyMiddleExtraTokenCancels ()
+    {
+        IPrimeClock clock = new PrimeClock();
+        using CancellationTokenSource cts1 = new();
+        using CancellationTokenSource cts2 = new();
+        using CancellationTokenSource cts3 = new();
+        using TimeCancellationTokenSource linkedSource =
+            clock.LinkTimeCancellationToken(3_600_000, cts1.Token, cts2.Token, cts3.Token);
+        linkedSource.Token.IsCancellationRequested.Should().BeFalse();
+        cts2.Cancel();
+        linkedSource.Token.IsCancellationRequested.Should().BeTrue();
+        cts1.IsCancellationRequested.Should().BeFalse();
+        cts3.IsCancellationRequested.Should().BeFalse();
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies that the TimeSpan params overload cancels from the time component alone while
+    ///   all extra tokens remain non-cancelled.
+    /// </summary>
+    [Fact]
+    public async Task LinkTimeCancellationToken_TimeSpanParams_ThreeTokens_CancelsWhenOnlyTimeExpires ()
+    {
+        IPrimeClock clock = new PrimeClock();
+        using CancellationTokenSource cts1 = new();
+        using CancellationTokenSource cts2 = new();
+        using CancellationTokenSource cts3 = new();
+        using TimeCancellationTokenSource linkedSource =
+            clock.LinkTimeCancellationToken(TimeSpan.FromMilliseconds(50), cts1.Token, cts2.Token, cts3.Token);
+        linkedSource.Token.IsCancellationRequested.Should().BeFalse();
+        await clock.DelayAsync(TimeSpan.FromMilliseconds(140), TestContext.Current.CancellationToken);
+        linkedSource.Token.IsCancellationRequested.Should().BeTrue();
+        cts1.IsCancellationRequested.Should().BeFalse();
+        cts2.IsCancellationRequested.Should().BeFalse();
+        cts3.IsCancellationRequested.Should().BeFalse();
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Verifies that the int params overload cancels from the time component alone while
+    ///   all extra tokens remain non-cancelled.
+    /// </summary>
+    [Fact]
+    public async Task LinkTimeCancellationToken_MillisecondsParams_ThreeTokens_CancelsWhenOnlyTimeExpires ()
+    {
+        IPrimeClock clock = new PrimeClock();
+        using CancellationTokenSource cts1 = new();
+        using CancellationTokenSource cts2 = new();
+        using CancellationTokenSource cts3 = new();
+        using TimeCancellationTokenSource linkedSource =
+            clock.LinkTimeCancellationToken(50, cts1.Token, cts2.Token, cts3.Token);
+        linkedSource.Token.IsCancellationRequested.Should().BeFalse();
+        await clock.DelayAsync(TimeSpan.FromMilliseconds(140), TestContext.Current.CancellationToken);
+        linkedSource.Token.IsCancellationRequested.Should().BeTrue();
+        cts1.IsCancellationRequested.Should().BeFalse();
+        cts2.IsCancellationRequested.Should().BeFalse();
+        cts3.IsCancellationRequested.Should().BeFalse();
+    }
+    //----------------------------------------------------------------------------
+
     #endregion LinkTimeCancellationToken
 }
 //################################################################################
