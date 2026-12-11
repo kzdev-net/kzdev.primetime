@@ -1,0 +1,21 @@
+# Docker build context for linuxtest.dockerfile is the Source directory.
+# Keep host-only build output, test output, and IDE state out of the context.
+# Everything the solution needs (projects, props, targets, packages files, global.json, .editorconfig,
+# Dev and Tools projects, Tst files, Docs/, Src/Package) must stay in the context.
+
+# Build output
+**/bin
+**/obj
+
+# Test output
+**/TestResults
+**/linux-tests-results
+
+# Benchmark output
+**/BenchmarkDotNet.Artifacts
+
+# IDE and editor state
+**/.vs
+**/.idea
+**/.vscode
+**/*.user
