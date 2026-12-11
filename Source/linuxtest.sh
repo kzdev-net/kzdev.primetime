@@ -5,20 +5,28 @@
 # directory and has the same modes and options as linuxtest.ps1.
 #
 # Modes:
-#   unit    Run the unconstrained unit suite in the Linux container (default). Not implemented yet.
-#   all     Run the unconstrained unit suite in the Linux container. Not implemented yet.
+#   unit    Run the unconstrained Linux unit surface in the container (default): verify the setup, build the image,
+#           verify the SDK and runtimes inside it, run the five unit projects on every derived test target framework
+#           (net8.0 then net10.0 today), skip net481 visibly, and print a PASS or FAIL summary.
+#   all     Run the same unconstrained Linux unit surface as 'unit'. Does not run the constrained wall-clock tests.
+#           Reports every selected TFM failure.
 #   check   Verify the setup without building or running tests: derive the SDK line and runtime channels from the
 #           target frameworks, verify Source/global.json is on that SDK line, verify Docker is reachable in Linux
 #           containers mode, and verify the results directory can be used.
-#   clean   Remove the Linux test image (primetime-linux-tests). Not implemented yet.
+#   clean   Remove the Linux test image (primetime-linux-tests). A missing image is not an error. Refuses (exit 2)
+#           when containers created from the image exist; it never removes containers or host results.
 #
 # Options:
-#   --results-dir <path>           Results directory (default: <repo>/TestResults/linux).
+#   --results-dir <path>           Results directory (default: <repo>/TestResults/linux). Active for unit and all.
 #   --tfm <tfm>                    Limit unit and all runs to one derived test target framework (for example net8.0).
-#   --test-filter <expr>           Restrict tests with a filter expression.
+#                                  Not implemented yet.
+#   --test-filter <expr>           Restrict tests with a filter expression. Not implemented yet.
 #   --coverage                     Collect Cobertura coverage for unconstrained unit and all runs (default off).
+#                                  Not implemented yet.
 #   --constrained-wall-clock       Run the constrained wall-clock tests with one CPU and serialized xUnit.
+#                                  Not implemented yet.
 #   --remove-nuget-volume          With 'clean', also remove the NuGet cache volume primetime-linux-nuget.
+#                                  Not implemented yet.
 #   -h, --help                     Show usage and exit 0.
 #
 # Exit codes: 0 = pass, 1 = the test run executed and failed, 2 = no test verdict exists (guard, usage, or environment
@@ -34,6 +42,14 @@ LT_IMAGE_NAME='primetime-linux-tests'
 LT_NUGET_VOLUME_NAME='primetime-linux-nuget'
 LT_NUGET_PACKAGES_PATH='/nuget'
 LT_CONTAINER_RESULTS_PATH='/app/Tst/linux-tests-results'
+LT_SOLUTION_FILE_NAME='KZDev.PrimeTime.slnx'
+LT_UNIT_PROJECTS=(
+    'KZDev.PrimeTime.UnitTests'
+    'KZDev.PrimeTime.Testing.UnitTests'
+    'KZDev.SystemClock.PrimeTime.UnitTests'
+    'KZDev.SystemClock.PrimeTime.Testing.UnitTests'
+    'KZDev.PrimeTime.Tools.UnitTests'
+)
 LT_PROBLEMS=0
 LT_TMP_FILES=""
 
@@ -52,18 +68,22 @@ lt_usage_lines() {
 Usage: linuxtest.sh [unit|all|check|clean] [options]
 
 Modes (default: unit):
-  unit     Run the unconstrained unit suite in the Linux container (not implemented yet).
-  all      Run the unconstrained unit suite in the Linux container (not implemented yet).
+  unit     Run the unconstrained Linux unit surface in the container.
+  all      Run the unconstrained Linux unit surface in the container.
   check    Verify SDK/runtime derivation, global.json, Docker, and the results directory.
-  clean    Remove the Linux test image (primetime-linux-tests) (not implemented yet).
+  clean    Remove the Linux test image (primetime-linux-tests).
 
 Options:
   --results-dir <path>           Results directory (default: <repo>/TestResults/linux).
   --tfm <tfm>                    Limit unit and all runs to one test target framework (for example net8.0).
-  --test-filter <expr>           Restrict tests with a filter expression.
+                                 Not implemented yet.
+  --test-filter <expr>           Restrict tests with a filter expression. Not implemented yet.
   --coverage                     Collect Cobertura coverage for unconstrained unit and all runs (default off).
+                                 Not implemented yet.
   --constrained-wall-clock       Run the constrained wall-clock tests with one CPU and serialized xUnit.
+                                 Not implemented yet.
   --remove-nuget-volume          With clean, also remove the NuGet cache volume primetime-linux-nuget.
+                                 Not implemented yet.
   -h, --help                     Show this help and exit 0.
 
 Exit codes: 0 = pass, 1 = test failure, 2 = guard, usage, or environment problem (nothing was tested).
@@ -744,11 +764,429 @@ lt_results_dir_warning() (
     printf "WARNING: results directory '%s' is inside the Source build context and is not excluded by Source/.dockerignore; it will be sent to Docker on every build and will invalidate the image cache layers after the source copy. Use the default location or a path outside Source." "$results"
 )
 
-lt_run_unimplemented() {
-    local mode="$1"
-    lt_out "linuxtest: '${mode}' is not implemented yet."
-    lt_out "linuxtest: FAIL (${mode}) - mode not implemented yet"
-    return 2
+# Prints the final FAIL summary line. Arguments: mode, reason, results-path (may be empty).
+lt_fail_summary() {
+    local text="linuxtest: FAIL ($1) - $2"
+    if [ -n "${3:-}" ]; then
+        text="${text} - results: $3"
+    fi
+    lt_out "$text"
+}
+
+# Shared guard sequence for the run modes: layout, derivation, global.json drift, Docker preflight, and results directory
+# preflight, fail-fast. Prints the run header (and the failing labeled line on failure). Arguments: mode, source-root,
+# results-dir. Sets LT_GUARD_REASON and LT_GUARD_RESULTS_PATH; returns 0 on success, 1 on failure. The derivation is left
+# in the LT_DV_* variables.
+LT_GUARD_REASON=""
+LT_GUARD_RESULTS_PATH=""
+lt_guard_sequence() {
+    local mode="$1" source_root="$2" results_dir="$3" channel_text warning directory_warning
+    LT_GUARD_REASON=""
+    LT_GUARD_RESULTS_PATH=""
+
+    lt_out "linuxtest ${mode}"
+    lt_report_line "Source root" "$source_root"
+
+    lt_check_layout "$source_root"
+    if [ "$LT_STATUS" = "FAIL" ]; then
+        lt_report_line "Layout" "$(lt_result_text)"
+        LT_GUARD_REASON="layout check failed"
+        return 1
+    fi
+
+    lt_derive "$source_root"
+    if [ "$LT_DV_FAILURE" = "NoTfms" ]; then
+        lt_report_line "Highest TFM" "FAIL: $(lt_no_tfms_message)"
+        LT_GUARD_REASON="no target frameworks found"
+        return 1
+    fi
+    lt_report_line "Highest TFM" "${LT_DV_HIGHEST} (declared in: $(printf '%s\n' "$LT_DV_SOURCES" | lt_join_lines ', '))"
+    lt_report_line "SDK line" "$LT_DV_SDK_LINE"
+    if [ "$LT_DV_FAILURE" = "NoTestTfms" ]; then
+        lt_report_line "Test TFMs" "FAIL: $(lt_no_test_tfms_message)"
+        LT_GUARD_REASON="no test target frameworks found"
+        return 1
+    fi
+    lt_report_line "Test TFMs" "$(printf '%s\n' "$LT_DV_TEST_TFMS" | lt_tfm_list)"
+    channel_text="$LT_DV_CHANNELS"
+    if [ -z "$channel_text" ]; then
+        channel_text="(none)"
+    fi
+    lt_report_line "Runtime channels" "$channel_text"
+
+    lt_check_global_json "$source_root"
+    if [ "$LT_STATUS" = "FAIL" ]; then
+        lt_report_line "global.json SDK" "$(lt_result_text)"
+        LT_GUARD_REASON="global.json check failed"
+        return 1
+    fi
+
+    lt_check_docker
+    if [ "$LT_STATUS" = "FAIL" ]; then
+        lt_report_line "Docker" "$(lt_result_text)"
+        LT_GUARD_REASON="Docker preflight failed"
+        return 1
+    fi
+
+    LT_GUARD_RESULTS_PATH="$(lt_resolve_results_dir "$results_dir" "$source_root")"
+    lt_check_results_dir "$LT_GUARD_RESULTS_PATH"
+    if [ "$LT_STATUS" = "FAIL" ]; then
+        lt_report_line "Results directory" "$(lt_result_text)"
+        LT_GUARD_REASON="results directory check failed"
+        return 1
+    fi
+
+    lt_report_line "Image" "$LT_IMAGE_NAME"
+    lt_report_line "NuGet volume" "$LT_NUGET_VOLUME_NAME"
+    lt_report_line "Results directory" "$LT_GUARD_RESULTS_PATH"
+    if [ -n "$LT_DV_WARNINGS" ]; then
+        while IFS= read -r warning; do
+            lt_out "$warning"
+        done <<< "$LT_DV_WARNINGS"
+    fi
+    directory_warning="$(lt_results_dir_warning "$LT_GUARD_RESULTS_PATH" "$source_root")"
+    if [ -n "$directory_warning" ]; then
+        lt_out "$directory_warning"
+    fi
+    return 0
+}
+
+# Shared prepare sequence of the run modes: guard sequence, results directory creation, one image build, and one
+# in-image assertion. Prints the FAIL summary itself when a step fails. Arguments: mode, source-root, results-dir.
+# Returns 0 on success and sets LT_PREPARE_RESULTS_PATH; returns 1 on failure.
+LT_PREPARE_RESULTS_PATH=""
+lt_prepare() {
+    local mode="$1" source_root="$2" results_dir="$3" results_path rc line
+    local -a build_args=() assert_args=()
+    LT_PREPARE_RESULTS_PATH=""
+
+    if ! lt_guard_sequence "$mode" "$source_root" "$results_dir"; then
+        lt_fail_summary "$mode" "$LT_GUARD_REASON" ""
+        return 1
+    fi
+    results_path="$LT_GUARD_RESULTS_PATH"
+
+    if ! mkdir -p "$results_path"; then
+        lt_err "linuxtest: error: cannot create '${results_path}'"
+        lt_fail_summary "$mode" "could not create the results directory" ""
+        return 1
+    fi
+
+    lt_out "linuxtest: building image '${LT_IMAGE_NAME}' ..."
+    while IFS= read -r line; do
+        build_args+=("$line")
+    done < <(lt_docker_build_args)
+    docker build "${build_args[@]}" -t "$LT_IMAGE_NAME" -f "${source_root}/linuxtest.dockerfile" "$source_root"
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        lt_fail_summary "$mode" "image build failed (docker build exit code ${rc})" "$results_path"
+        return 1
+    fi
+
+    lt_out "linuxtest: verifying image SDK and runtimes ..."
+    while IFS= read -r line; do
+        assert_args+=("$line")
+    done < <(lt_docker_assert_args)
+    docker run --rm "${assert_args[@]}" "$LT_IMAGE_NAME" bash /app/linuxtest-assert.sh
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        lt_fail_summary "$mode" "image assertion failed" "$results_path"
+        return 1
+    fi
+
+    LT_PREPARE_RESULTS_PATH="$results_path"
+    return 0
+}
+
+lt_is_result_file() {
+    local name
+    name="$(printf '%s' "$(basename "$1")" | tr '[:upper:]' '[:lower:]')"
+    case "$name" in
+        *.results.xml) return 0 ;;
+    esac
+    return 1
+}
+
+# Prints result files directly in the results directory, one per line.
+lt_result_files() {
+    local results_path="$1" file
+    if [ ! -d "$results_path" ]; then
+        return 0
+    fi
+    while IFS= read -r file; do
+        [ -z "$file" ] && continue
+        if lt_is_result_file "$file"; then
+            printf '%s\n' "$file"
+        fi
+    done < <(find "$results_path" -maxdepth 1 -type f -print)
+}
+
+lt_file_identifies() {
+    local file_name lowered needle
+    file_name="$(basename "$1")"
+    needle="$2"
+    lowered="$(printf '%s' "$file_name" | tr '[:upper:]' '[:lower:]')"
+    needle="$(printf '%s' "$needle" | tr '[:upper:]' '[:lower:]')"
+    case "$lowered" in
+        *"$needle"*) return 0 ;;
+    esac
+    return 1
+}
+
+lt_file_identifies_tfm() {
+    local file="$1" tfm="$2" major minor token
+    if lt_file_identifies "$file" "$tfm"; then
+        return 0
+    fi
+    if [[ "$(lt_lower "$tfm")" =~ ^net([0-9]+)\.([0-9]+)$ ]]; then
+        major=$((10#${BASH_REMATCH[1]}))
+        minor=$((10#${BASH_REMATCH[2]}))
+        token="NETCoreApp${major}${minor}"
+        if lt_file_identifies "$file" "$token"; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
+lt_result_file_shows_executed_tests() {
+    grep -E -i -q 'result[[:space:]]*=[[:space:]]*["'\''](Pass|Fail)["'\'']' "$1"
+}
+
+# After a TFM command exits 0, require result files that identify each of the five unit projects for that TFM and show
+# executed tests. Arguments: results-path, tfm. Sets LT_EVIDENCE_REASON and LT_EVIDENCE_FILES. Returns 0 on success.
+LT_EVIDENCE_REASON=""
+LT_EVIDENCE_FILES=0
+lt_tfm_result_evidence() {
+    local results_path="$1" tfm="$2" file project matched executed total=0
+    local -a files=() tfm_files=()
+    LT_EVIDENCE_REASON=""
+    LT_EVIDENCE_FILES=0
+
+    while IFS= read -r file; do
+        [ -z "$file" ] && continue
+        files+=("$file")
+        total=$((total + 1))
+        if lt_file_identifies_tfm "$file" "$tfm"; then
+            tfm_files+=("$file")
+        fi
+    done < <(lt_result_files "$results_path")
+
+    if [ "$total" -eq 0 ]; then
+        LT_EVIDENCE_REASON="no test result files were produced"
+        return 1
+    fi
+    if [ "${#tfm_files[@]}" -eq 0 ]; then
+        LT_EVIDENCE_REASON="result files did not show executed tests"
+        return 1
+    fi
+
+    for project in "${LT_UNIT_PROJECTS[@]}"; do
+        matched=0
+        executed=0
+        for file in "${tfm_files[@]}"; do
+            if lt_file_identifies "$file" "$project" && lt_file_identifies_tfm "$file" "$tfm"; then
+                matched=1
+                if lt_result_file_shows_executed_tests "$file"; then
+                    executed=1
+                    break
+                fi
+            fi
+        done
+        if [ "$matched" -eq 0 ] || [ "$executed" -eq 0 ]; then
+            LT_EVIDENCE_REASON="result files did not show executed tests"
+            return 1
+        fi
+    done
+
+    LT_EVIDENCE_FILES="${#tfm_files[@]}"
+    return 0
+}
+
+# Segment outcome: LT_SEG_STATUS is PASS, FAIL, or ERROR; LT_SEG_REASON explains FAIL and ERROR; LT_SEG_FILES is the
+# number of result files counted for PASS; LT_SEG_EXIT is the docker run exit code.
+LT_SEG_STATUS=""
+LT_SEG_REASON=""
+LT_SEG_FILES=0
+LT_SEG_EXIT=0
+
+lt_unconstrained_tfm() {
+    local results_path="$1" tfm="$2" source_root="$3" rc readme_path
+    LT_SEG_STATUS="PASS"
+    LT_SEG_REASON=""
+    LT_SEG_FILES=0
+    LT_SEG_EXIT=0
+
+    lt_out "linuxtest: running unit tests in the container (Release, ${tfm}) ..."
+    readme_path="$(dirname "$source_root")/README.md"
+    docker run --rm \
+        --mount "type=volume,source=${LT_NUGET_VOLUME_NAME},target=${LT_NUGET_PACKAGES_PATH}" \
+        -e "NUGET_PACKAGES=${LT_NUGET_PACKAGES_PATH}" \
+        --mount "type=bind,source=${results_path},target=${LT_CONTAINER_RESULTS_PATH}" \
+        --mount "type=bind,source=${readme_path},target=/README.md,readonly" \
+        "$LT_IMAGE_NAME" \
+        bash -c 'ln -sfn /app /Source && exec "$@"' -- \
+        dotnet test "$LT_SOLUTION_FILE_NAME" -c Release --no-build -f "$tfm" \
+        --logger "xunit;LogFileName={assembly}.{framework}.results.xml" \
+        --results-directory "$LT_CONTAINER_RESULTS_PATH"
+    rc=$?
+    LT_SEG_EXIT="$rc"
+    if [ "$rc" -ge 125 ] && [ "$rc" -le 127 ]; then
+        LT_SEG_STATUS="ERROR"
+        LT_SEG_REASON="container could not run the test command (docker run exit code ${rc})"
+        return 0
+    fi
+    if [ "$rc" -ne 0 ]; then
+        LT_SEG_STATUS="FAIL"
+        LT_SEG_REASON="tests failed (container exit code ${rc})"
+        return 0
+    fi
+    if ! lt_tfm_result_evidence "$results_path" "$tfm"; then
+        LT_SEG_STATUS="ERROR"
+        LT_SEG_REASON="$LT_EVIDENCE_REASON"
+        return 0
+    fi
+    LT_SEG_FILES="$LT_EVIDENCE_FILES"
+}
+
+lt_join_names() {
+    local separator="$1"
+    shift
+    local result="" first=1 name
+    for name in "$@"; do
+        [ -z "$name" ] && continue
+        if [ "$first" -eq 1 ]; then
+            result="$name"
+            first=0
+        else
+            result="${result}${separator}${name}"
+        fi
+    done
+    printf '%s' "$result"
+}
+
+# Unconstrained runner shared by unit and all. Attempts every selected Linux TFM and continues after a TFM failure.
+lt_run_unconstrained() {
+    local mode="$1" source_root="$2" results_dir="$3" results_path tfm
+    local failed_count=0 errored_count=0 passed_count=0 outcome_count=0
+    local failed_names="" errored_names="" result_count=0 file reason
+    local -a failed_tfms=() errored_tfms=() execution_tfms=()
+
+    if ! lt_prepare "$mode" "$source_root" "$results_dir"; then
+        return 2
+    fi
+    results_path="$LT_PREPARE_RESULTS_PATH"
+
+    while IFS= read -r tfm; do
+        [ -z "$tfm" ] && continue
+        execution_tfms+=("$tfm")
+    done < <(printf '%s\n' "$LT_DV_TEST_TFMS" | sed 's/^net//' | lt_versions_asc | sed 's/^/net/')
+
+    lt_out "linuxtest: net481 skipped (Windows-only)."
+
+    for tfm in "${execution_tfms[@]}"; do
+        lt_unconstrained_tfm "$results_path" "$tfm" "$source_root"
+        outcome_count=$((outcome_count + 1))
+        if [ "$LT_SEG_STATUS" = "PASS" ]; then
+            lt_out "linuxtest: ${tfm} - PASS (${LT_SEG_FILES} result file(s))"
+            passed_count=$((passed_count + 1))
+        else
+            lt_out "linuxtest: ${tfm} - ${LT_SEG_STATUS} (${LT_SEG_REASON})"
+            if [ "$LT_SEG_STATUS" = "FAIL" ]; then
+                failed_count=$((failed_count + 1))
+                failed_tfms+=("$tfm")
+                failed_names="$LT_SEG_REASON"
+            else
+                errored_count=$((errored_count + 1))
+                errored_tfms+=("$tfm")
+            fi
+        fi
+    done
+
+    while IFS= read -r file; do
+        [ -z "$file" ] && continue
+        result_count=$((result_count + 1))
+    done < <(lt_result_files "$results_path")
+
+    if [ "$failed_count" -eq 0 ] && [ "$errored_count" -eq 0 ]; then
+        lt_out "linuxtest: PASS (${mode}) - results: ${results_path} (${result_count} result file(s))"
+        return 0
+    fi
+
+    if [ "$errored_count" -gt 0 ]; then
+        reason="$(lt_join_names ', ' "${errored_tfms[@]}")"
+        if [ "$failed_count" -gt 0 ]; then
+            reason="${reason}; tests failed: $(lt_join_names ', ' "${failed_tfms[@]}")"
+        fi
+        lt_fail_summary "$mode" "$reason" "$results_path"
+        return 2
+    fi
+
+    if [ "$mode" = "unit" ] && [ "$failed_count" -eq 1 ]; then
+        lt_fail_summary "$mode" "$failed_names" "$results_path"
+        return 1
+    fi
+    if [ "$mode" = "all" ] && [ "$failed_count" -eq 1 ] && [ "$passed_count" -eq 0 ] && [ "$failed_count" -eq "$outcome_count" ]; then
+        lt_fail_summary "$mode" "$failed_names" "$results_path"
+        return 1
+    fi
+    lt_fail_summary "$mode" "tests failed: $(lt_join_names ', ' "${failed_tfms[@]}")" "$results_path"
+    return 1
+}
+
+lt_run_clean() {
+    local containers images rc container_id count=0 image_absent=0
+
+    lt_out "linuxtest clean"
+
+    lt_check_docker
+    if [ "$LT_STATUS" = "FAIL" ]; then
+        lt_report_line "Docker" "$(lt_result_text)"
+        lt_fail_summary clean "Docker preflight failed" ""
+        return 2
+    fi
+
+    containers="$(docker ps -a -q --filter "ancestor=${LT_IMAGE_NAME}")"
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        lt_fail_summary clean "could not list containers (docker ps exit code ${rc})" ""
+        return 2
+    fi
+    if [ -n "$(lt_trim "$containers")" ]; then
+        lt_out "linuxtest: containers created from image '${LT_IMAGE_NAME}' exist and were not stopped or removed:"
+        while IFS= read -r container_id; do
+            container_id="$(lt_trim "$container_id")"
+            [ -z "$container_id" ] && continue
+            count=$((count + 1))
+            lt_out "  ${container_id}   (remove with: docker rm -f ${container_id})"
+        done <<< "$containers"
+        lt_fail_summary clean "leftover container(s) use the image (${count})" ""
+        return 2
+    fi
+
+    images="$(docker image ls -q "$LT_IMAGE_NAME")"
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        lt_fail_summary clean "could not query the image (docker image ls exit code ${rc})" ""
+        return 2
+    fi
+    if [ -z "$(lt_trim "$images")" ]; then
+        image_absent=1
+    else
+        docker rmi "$LT_IMAGE_NAME"
+        rc=$?
+        if [ "$rc" -ne 0 ]; then
+            lt_fail_summary clean "could not remove the image (docker rmi exit code ${rc})" ""
+            return 2
+        fi
+    fi
+
+    if [ "$image_absent" -eq 1 ]; then
+        lt_out "linuxtest: PASS (clean) - image '${LT_IMAGE_NAME}' not found; nothing to remove"
+    else
+        lt_out "linuxtest: PASS (clean) - image '${LT_IMAGE_NAME}' removed"
+    fi
+    return 0
 }
 
 lt_main() {
@@ -775,8 +1213,12 @@ lt_main() {
             lt_run_check "$(lt_source_root)" "$LT_RESULTS_DIR"
             return $?
             ;;
-        unit | all | clean)
-            lt_run_unimplemented "$LT_MODE"
+        unit | all)
+            lt_run_unconstrained "$LT_MODE" "$(lt_source_root)" "$LT_RESULTS_DIR"
+            return $?
+            ;;
+        clean)
+            lt_run_clean
             return $?
             ;;
     esac
