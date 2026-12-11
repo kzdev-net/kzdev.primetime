@@ -8,21 +8,28 @@
 #   unit    Run the unconstrained Linux unit surface in the container (default): verify the setup, build the image,
 #           verify the SDK and runtimes inside it, run the five unit projects on every derived test target framework
 #           (net8.0 then net10.0 today), skip net481 visibly, and print a PASS or FAIL summary.
-#           With --constrained-wall-clock, run only the constrained wall-clock tests.
+#           With --constrained-wall-clock, run only the constrained wall-clock tests. --tfm limits the run to one
+#           derived test target framework, including constrained runs. --test-filter restricts unconstrained tests
+#           with --filter and applies the constrained class/VSTest mapping when --constrained-wall-clock is set.
 #   all     Run the same unconstrained Linux unit surface as 'unit'. Does not run the constrained wall-clock tests
 #           unless --constrained-wall-clock is set; then it runs the unconstrained suite first, then the constrained
 #           wall-clock tests. Reports every selected TFM failure and every constrained failure.
+#           --tfm and --test-filter apply to the surfaces this mode runs.
 #   check   Verify the setup without building or running tests: derive the SDK line and runtime channels from the
 #           target frameworks, verify Source/global.json is on that SDK line, verify Docker is reachable in Linux
 #           containers mode, and verify the results directory can be used.
 #   clean   Remove the Linux test image (primetime-linux-tests). A missing image is not an error. Refuses (exit 2)
 #           when containers created from the image exist; it never removes containers or host results.
+#           Without --remove-nuget-volume the NuGet cache volume is left in place. With --remove-nuget-volume the
+#           volume primetime-linux-nuget is also removed after the image. A missing volume is not an error.
 #
 # Options:
 #   --results-dir <path>           Results directory (default: <repo>/TestResults/linux). Active for unit and all.
-#   --tfm <tfm>                    Limit unit and all runs to one derived test target framework (for example net8.0).
-#                                  Not implemented yet.
-#   --test-filter <expr>           Restrict tests with a filter expression. Not implemented yet.
+#   --tfm <tfm>                    Limit unit and all runs to one derived test target framework (for example net8.0),
+#                                  including constrained runs.
+#   --test-filter <expr>           Restrict unconstrained tests with a --filter expression. When
+#                                  --constrained-wall-clock is set, a class name maps to -class and a VSTest-style
+#                                  expression uses serialized dotnet test.
 #   --coverage                     Collect Cobertura coverage for unconstrained unit and all runs (default off).
 #                                  Not implemented yet.
 #   --constrained-wall-clock       Run the constrained wall-clock tests with one CPU and serialized xUnit.
@@ -31,8 +38,8 @@
 #                                  entire KZDev.SystemClock.PrimeTime.UnitTests, Release, net10.0.
 #                                  all without this option does not run the constrained tests. clean does not
 #                                  accept this option.
-#   --remove-nuget-volume          With 'clean', also remove the NuGet cache volume primetime-linux-nuget.
-#                                  Not implemented yet.
+#   --remove-nuget-volume          Valid only with 'clean'. Also remove the NuGet cache volume
+#                                  primetime-linux-nuget.
 #   -h, --help                     Show usage and exit 0.
 #
 # Exit codes: 0 = pass, 1 = the test run executed and failed, 2 = no test verdict exists (guard, usage, or environment
@@ -89,9 +96,11 @@ Modes (default: unit):
 
 Options:
   --results-dir <path>           Results directory (default: <repo>/TestResults/linux).
-  --tfm <tfm>                    Limit unit and all runs to one test target framework (for example net8.0).
-                                 Not implemented yet.
-  --test-filter <expr>           Restrict tests with a filter expression. Not implemented yet.
+  --tfm <tfm>                    Limit unit and all runs to one derived test target framework
+                                 (for example net8.0), including constrained runs.
+  --test-filter <expr>           Restrict unconstrained tests with a --filter expression. When
+                                 --constrained-wall-clock is set, a class name maps to -class and a
+                                 VSTest-style expression uses serialized dotnet test.
   --coverage                     Collect Cobertura coverage for unconstrained unit and all runs (default off).
                                  Not implemented yet.
   --constrained-wall-clock       Run the constrained wall-clock tests with one CPU and serialized xUnit.
@@ -100,8 +109,8 @@ Options:
                                  entire KZDev.SystemClock.PrimeTime.UnitTests, Release, net10.0.
                                  all without this option does not run the constrained tests. clean does not
                                  accept this option.
-  --remove-nuget-volume          With clean, also remove the NuGet cache volume primetime-linux-nuget.
-                                 Not implemented yet.
+  --remove-nuget-volume          Valid only with clean. Also remove the NuGet cache volume
+                                 primetime-linux-nuget.
   -h, --help                     Show this help and exit 0.
 
 Exit codes: 0 = pass, 1 = test failure, 2 = guard, usage, or environment problem (nothing was tested).
@@ -216,6 +225,9 @@ LT_TEST_FILTER_SPELLING=""
 LT_REMOVE_NUGET_VOLUME_SPELLING=""
 LT_COVERAGE_SPELLING=""
 LT_CONSTRAINED_WALL_CLOCK_SPELLING=""
+LT_FIRST_CLEAN_FILTER_SPELLING=""
+LT_TFM_NORMALIZED=""
+LT_TFM_REASON=""
 
 # Records the spelling of the first unimplemented option seen.
 lt_note_reserved() {
@@ -257,15 +269,19 @@ lt_parse_args() {
                 esac
                 if [ "$arg" = "--tfm" ]; then
                     LT_TFM_SPECIFIED=1
-                    lt_note_reserved "$arg"
                     if [ -z "$LT_TFM_SPELLING" ]; then
                         LT_TFM_SPELLING="$arg"
                     fi
+                    if [ -z "$LT_FIRST_CLEAN_FILTER_SPELLING" ]; then
+                        LT_FIRST_CLEAN_FILTER_SPELLING="$arg"
+                    fi
                 elif [ "$arg" = "--test-filter" ]; then
                     LT_TEST_FILTER_SPECIFIED=1
-                    lt_note_reserved "$arg"
                     if [ -z "$LT_TEST_FILTER_SPELLING" ]; then
                         LT_TEST_FILTER_SPELLING="$arg"
+                    fi
+                    if [ -z "$LT_FIRST_CLEAN_FILTER_SPELLING" ]; then
+                        LT_FIRST_CLEAN_FILTER_SPELLING="$arg"
                     fi
                 fi
                 if [ $# -ge 1 ] && [ "${1#-}" = "$1" ]; then
@@ -279,15 +295,19 @@ lt_parse_args() {
                 local name="${arg%%=*}"
                 if [ "$name" = "--tfm" ]; then
                     LT_TFM_SPECIFIED=1
-                    lt_note_reserved "$arg"
                     if [ -z "$LT_TFM_SPELLING" ]; then
                         LT_TFM_SPELLING="$name"
                     fi
+                    if [ -z "$LT_FIRST_CLEAN_FILTER_SPELLING" ]; then
+                        LT_FIRST_CLEAN_FILTER_SPELLING="$arg"
+                    fi
                 elif [ "$name" = "--test-filter" ]; then
                     LT_TEST_FILTER_SPECIFIED=1
-                    lt_note_reserved "$arg"
                     if [ -z "$LT_TEST_FILTER_SPELLING" ]; then
                         LT_TEST_FILTER_SPELLING="$name"
+                    fi
+                    if [ -z "$LT_FIRST_CLEAN_FILTER_SPELLING" ]; then
+                        LT_FIRST_CLEAN_FILTER_SPELLING="$arg"
                     fi
                 fi
                 case "$name" in
@@ -313,7 +333,6 @@ lt_parse_args() {
                 if [ -z "$LT_REMOVE_NUGET_VOLUME_SPELLING" ]; then
                     LT_REMOVE_NUGET_VOLUME_SPELLING="$arg"
                 fi
-                lt_note_reserved "$arg"
                 LT_REMOVE_NUGET_VOLUME=1
                 ;;
             --coverage=*)
@@ -333,7 +352,6 @@ lt_parse_args() {
                 if [ -z "$LT_REMOVE_NUGET_VOLUME_SPELLING" ]; then
                     LT_REMOVE_NUGET_VOLUME_SPELLING="${arg%%=*}"
                 fi
-                lt_note_reserved "${arg%%=*}"
                 lt_set_first_error "option '$arg' does not take a value"
                 ;;
             -*)
@@ -679,7 +697,7 @@ lt_tfm_list() {
 }
 
 lt_run_check() {
-    local source_root="$1" results_dir="$2" resolved warning channel_text
+    local source_root="$1" results_dir="$2" resolved warning channel_text directory_warning
     LT_PROBLEMS=0
 
     lt_out "linuxtest check"
@@ -749,6 +767,10 @@ lt_run_check() {
             lt_out "$warning"
         done <<< "$LT_DV_WARNINGS"
     fi
+    directory_warning="$(lt_results_dir_warning "$resolved" "$source_root")"
+    if [ -n "$directory_warning" ]; then
+        lt_out "$directory_warning"
+    fi
 
     if [ "$LT_PROBLEMS" -eq 0 ]; then
         lt_out "linuxtest: PASS (check)"
@@ -760,7 +782,7 @@ lt_run_check() {
 
 # Prints the warning text when the results directory is inside the Source build context and no path segment below Source
 # is excluded by Source/.dockerignore; prints nothing otherwise. Arguments: results-path, source-root.
-# Unused by check in this phase.
+# Used by check, unit, and all.
 lt_results_dir_warning() (
     results="$1"
     root="${2%/}"
@@ -867,20 +889,61 @@ lt_guard_sequence() {
     return 0
 }
 
-# Shared prepare sequence of the run modes: guard sequence, results directory creation, one image build, and one
-# in-image assertion. Prints the FAIL summary itself when a step fails. Arguments: mode, source-root, results-dir.
-# Returns 0 on success and sets LT_PREPARE_RESULTS_PATH; returns 1 on failure.
+# Validates LT_TFM against the derived test target frameworks. Sets LT_TFM_NORMALIZED on success and LT_TFM_REASON
+# on failure. Returns 0 on success, 1 on failure.
+lt_validate_tfm() {
+    local value="$1" lowered major minor normalized tfm found=0
+    LT_TFM_REASON=""
+    LT_TFM_NORMALIZED=""
+    lowered="$(lt_lower "$value")"
+    if [ "$lowered" = "net481" ]; then
+        LT_TFM_REASON="unknown test target framework '${value}'"
+        return 1
+    fi
+    if ! [[ "$lowered" =~ ^net([0-9]+)\.([0-9]+)$ ]]; then
+        LT_TFM_REASON="invalid target framework filter '${value}'"
+        return 1
+    fi
+    major=$((10#${BASH_REMATCH[1]}))
+    minor=$((10#${BASH_REMATCH[2]}))
+    normalized="net${major}.${minor}"
+    while IFS= read -r tfm; do
+        [ -z "$tfm" ] && continue
+        if [ "$tfm" = "$normalized" ]; then
+            found=1
+            break
+        fi
+    done <<< "$LT_DV_TEST_TFMS"
+    if [ "$found" -ne 1 ]; then
+        LT_TFM_REASON="unknown test target framework '${value}'"
+        return 1
+    fi
+    LT_TFM_NORMALIZED="$normalized"
+    return 0
+}
+
+# Shared prepare sequence of the run modes: guard sequence, TFM filter validation, results directory creation,
+# one image build, and one in-image assertion. Prints the FAIL summary itself when a step fails. Arguments: mode,
+# source-root, results-dir, fail-prefix. Returns 0 on success and sets LT_PREPARE_RESULTS_PATH; returns 1 on failure.
 LT_PREPARE_RESULTS_PATH=""
 lt_prepare() {
     local mode="$1" source_root="$2" results_dir="$3" fail_prefix="${4:-}" results_path rc line
     local -a build_args=() assert_args=()
     LT_PREPARE_RESULTS_PATH=""
+    LT_TFM_NORMALIZED=""
 
     if ! lt_guard_sequence "$mode" "$source_root" "$results_dir"; then
         lt_fail_summary "$mode" "${fail_prefix}${LT_GUARD_REASON}" ""
         return 1
     fi
     results_path="$LT_GUARD_RESULTS_PATH"
+
+    if [ "$LT_TFM_SPECIFIED" -eq 1 ]; then
+        if ! lt_validate_tfm "$LT_TFM"; then
+            lt_fail_summary "$mode" "${fail_prefix}${LT_TFM_REASON}" ""
+            return 1
+        fi
+    fi
 
     if ! mkdir -p "$results_path"; then
         lt_err "linuxtest: error: cannot create '${results_path}'"
@@ -1019,6 +1082,36 @@ lt_tfm_result_evidence() {
     return 0
 }
 
+# Filtered unconstrained evidence after exit 0. Does not require the five-project unfiltered set.
+lt_filtered_unconstrained_evidence() {
+    local results_path="$1" tfm="$2" file total=0 tfm_count=0
+    local -a files=() tfm_files=() inspect=()
+    LT_EVIDENCE_REASON=""
+    LT_EVIDENCE_FILES=0
+
+    while IFS= read -r file; do
+        [ -z "$file" ] && continue
+        files+=("$file")
+        total=$((total + 1))
+        if lt_file_identifies_tfm "$file" "$tfm"; then
+            tfm_files+=("$file")
+            tfm_count=$((tfm_count + 1))
+        fi
+    done < <(lt_result_files "$results_path")
+
+    if [ "$total" -eq 0 ]; then
+        LT_EVIDENCE_REASON="no test result files were produced"
+        return 1
+    fi
+    if [ "$tfm_count" -gt 0 ]; then
+        inspect=("${tfm_files[@]}")
+    else
+        inspect=("${files[@]}")
+    fi
+    LT_EVIDENCE_FILES="${#inspect[@]}"
+    return 0
+}
+
 # Segment outcome: LT_SEG_STATUS is PASS, FAIL, or ERROR; LT_SEG_REASON explains FAIL and ERROR; LT_SEG_FILES is the
 # number of result files counted for PASS; LT_SEG_EXIT is the docker run exit code.
 LT_SEG_STATUS=""
@@ -1028,23 +1121,35 @@ LT_SEG_EXIT=0
 
 lt_unconstrained_tfm() {
     local results_path="$1" tfm="$2" source_root="$3" rc readme_path
+    local -a run_args=()
     LT_SEG_STATUS="PASS"
     LT_SEG_REASON=""
     LT_SEG_FILES=0
     LT_SEG_EXIT=0
 
-    lt_out "linuxtest: running unit tests in the container (Release, ${tfm}) ..."
+    if [ "$LT_TEST_FILTER_SPECIFIED" -eq 1 ]; then
+        lt_out "linuxtest: running unit tests in the container (Release, ${tfm}, filter: ${LT_TEST_FILTER}) ..."
+    else
+        lt_out "linuxtest: running unit tests in the container (Release, ${tfm}) ..."
+    fi
     readme_path="$(dirname "$source_root")/README.md"
-    docker run --rm \
-        --mount "type=volume,source=${LT_NUGET_VOLUME_NAME},target=${LT_NUGET_PACKAGES_PATH}" \
-        -e "NUGET_PACKAGES=${LT_NUGET_PACKAGES_PATH}" \
-        --mount "type=bind,source=${results_path},target=${LT_CONTAINER_RESULTS_PATH}" \
-        --mount "type=bind,source=${readme_path},target=/README.md,readonly" \
-        "$LT_IMAGE_NAME" \
-        bash -c 'ln -sfn /app /Source && exec "$@"' -- \
-        dotnet test "$LT_SOLUTION_FILE_NAME" -c Release --no-build -f "$tfm" \
-        --logger "xunit;LogFileName={assembly}.{framework}.results.xml" \
-        --results-directory "$LT_CONTAINER_RESULTS_PATH"
+    run_args=(run --rm
+        --mount "type=volume,source=${LT_NUGET_VOLUME_NAME},target=${LT_NUGET_PACKAGES_PATH}"
+        -e "NUGET_PACKAGES=${LT_NUGET_PACKAGES_PATH}"
+        --mount "type=bind,source=${results_path},target=${LT_CONTAINER_RESULTS_PATH}"
+        --mount "type=bind,source=${readme_path},target=/README.md,readonly"
+        "$LT_IMAGE_NAME"
+        bash -c 'ln -sfn /app /Source && exec "$@"' --
+        dotnet test "$LT_SOLUTION_FILE_NAME" -c Release --no-build -f "$tfm"
+        --logger "xunit;LogFileName={assembly}.{framework}.results.xml"
+        --results-directory "$LT_CONTAINER_RESULTS_PATH")
+    # -f and --framework are aliases. Supplying both is rejected by this SDK
+    # ("Option '-f' expects a single argument but 2 were provided."). Keep -f so
+    # framework selection cannot be omitted; the selected TFM is already passed via -f.
+    if [ "$LT_TEST_FILTER_SPECIFIED" -eq 1 ]; then
+        run_args+=(--filter "$LT_TEST_FILTER")
+    fi
+    docker "${run_args[@]}"
     rc=$?
     LT_SEG_EXIT="$rc"
     if [ "$rc" -ge 125 ] && [ "$rc" -le 127 ]; then
@@ -1057,7 +1162,13 @@ lt_unconstrained_tfm() {
         LT_SEG_REASON="tests failed (container exit code ${rc})"
         return 0
     fi
-    if ! lt_tfm_result_evidence "$results_path" "$tfm"; then
+    if [ "$LT_TEST_FILTER_SPECIFIED" -eq 1 ]; then
+        if ! lt_filtered_unconstrained_evidence "$results_path" "$tfm"; then
+            LT_SEG_STATUS="ERROR"
+            LT_SEG_REASON="$LT_EVIDENCE_REASON"
+            return 0
+        fi
+    elif ! lt_tfm_result_evidence "$results_path" "$tfm"; then
         LT_SEG_STATUS="ERROR"
         LT_SEG_REASON="$LT_EVIDENCE_REASON"
         return 0
@@ -1103,10 +1214,14 @@ lt_run_unconstrained_segments() {
     LT_UC_FAILED_TFMS=()
     LT_UC_ERRORED_TFMS=()
 
-    while IFS= read -r tfm; do
-        [ -z "$tfm" ] && continue
-        execution_tfms+=("$tfm")
-    done < <(printf '%s\n' "$LT_DV_TEST_TFMS" | sed 's/^net//' | lt_versions_asc | sed 's/^/net/')
+    if [ -n "$LT_TFM_NORMALIZED" ]; then
+        execution_tfms+=("$LT_TFM_NORMALIZED")
+    else
+        while IFS= read -r tfm; do
+            [ -z "$tfm" ] && continue
+            execution_tfms+=("$tfm")
+        done < <(printf '%s\n' "$LT_DV_TEST_TFMS" | sed 's/^net//' | lt_versions_asc | sed 's/^/net/')
+    fi
 
     for tfm in "${execution_tfms[@]}"; do
         lt_unconstrained_tfm "$results_path" "$tfm" "$source_root"
@@ -1237,6 +1352,22 @@ lt_constrained_result_evidence() {
     return 0
 }
 
+lt_filtered_constrained_result_evidence() {
+    local results_path="$1" tfm="$2" project expected_name expected_path
+    LT_EVIDENCE_REASON=""
+    LT_EVIDENCE_FILES=0
+    for project in "${LT_CONSTRAINED_PROJECTS[@]}"; do
+        expected_name="${project}.${tfm}.results.xml"
+        expected_path="${results_path}/${LT_WALLCLOCK_DIRECTORY_NAME}/${expected_name}"
+        if [ ! -f "$expected_path" ]; then
+            LT_EVIDENCE_REASON="no test result files were produced"
+            return 1
+        fi
+    done
+    LT_EVIDENCE_FILES="$(lt_count_wallclock_result_files "$results_path")"
+    return 0
+}
+
 lt_is_derived_test_tfm() {
     local tfm="$1" candidate
     while IFS= read -r candidate; do
@@ -1255,6 +1386,7 @@ LT_WC_EXIT=0
 
 lt_run_constrained_segment() {
     local results_path="$1" tfm="$2" rc wallclock_path
+    local -a run_args=()
     LT_WC_STATUS="PASS"
     LT_WC_REASON=""
     LT_WC_FILES=0
@@ -1274,16 +1406,23 @@ lt_run_constrained_segment() {
         return 0
     fi
 
-    lt_out "linuxtest: running constrained wall-clock tests in the container (Release, ${tfm}, one CPU, serialized xUnit) ..."
-    docker run --rm \
-        --cpus=1 \
-        -e "DOTNET_PROCESSOR_COUNT=1" \
-        --mount "type=volume,source=${LT_NUGET_VOLUME_NAME},target=${LT_NUGET_PACKAGES_PATH}" \
-        -e "NUGET_PACKAGES=${LT_NUGET_PACKAGES_PATH}" \
-        --mount "type=bind,source=${results_path},target=${LT_CONTAINER_RESULTS_PATH}" \
-        -e "LINUXTEST_WALLCLOCK_TFM=${tfm}" \
-        "$LT_IMAGE_NAME" \
-        bash /app/linuxtest-wallclock.sh
+    if [ "$LT_TEST_FILTER_SPECIFIED" -eq 1 ]; then
+        lt_out "linuxtest: running constrained wall-clock tests in the container (Release, ${tfm}, one CPU, serialized xUnit, filter: ${LT_TEST_FILTER}) ..."
+    else
+        lt_out "linuxtest: running constrained wall-clock tests in the container (Release, ${tfm}, one CPU, serialized xUnit) ..."
+    fi
+    run_args=(run --rm
+        --cpus=1
+        -e "DOTNET_PROCESSOR_COUNT=1"
+        --mount "type=volume,source=${LT_NUGET_VOLUME_NAME},target=${LT_NUGET_PACKAGES_PATH}"
+        -e "NUGET_PACKAGES=${LT_NUGET_PACKAGES_PATH}"
+        --mount "type=bind,source=${results_path},target=${LT_CONTAINER_RESULTS_PATH}"
+        -e "LINUXTEST_WALLCLOCK_TFM=${tfm}")
+    if [ "$LT_TEST_FILTER_SPECIFIED" -eq 1 ]; then
+        run_args+=(-e "LINUXTEST_TEST_FILTER=${LT_TEST_FILTER}")
+    fi
+    run_args+=("$LT_IMAGE_NAME" bash /app/linuxtest-wallclock.sh)
+    docker "${run_args[@]}"
     rc=$?
     LT_WC_EXIT="$rc"
     if [ "$rc" -ge 125 ] && [ "$rc" -le 127 ]; then
@@ -1301,7 +1440,13 @@ lt_run_constrained_segment() {
         LT_WC_REASON="tests failed (container exit code ${rc})"
         return 0
     fi
-    if ! lt_constrained_result_evidence "$results_path" "$tfm"; then
+    if [ "$LT_TEST_FILTER_SPECIFIED" -eq 1 ]; then
+        if ! lt_filtered_constrained_result_evidence "$results_path" "$tfm"; then
+            LT_WC_STATUS="ERROR"
+            LT_WC_REASON="$LT_EVIDENCE_REASON"
+            return 0
+        fi
+    elif ! lt_constrained_result_evidence "$results_path" "$tfm"; then
         LT_WC_STATUS="ERROR"
         LT_WC_REASON="$LT_EVIDENCE_REASON"
         return 0
@@ -1357,13 +1502,17 @@ lt_all_constrained_failure_reason() {
 }
 
 lt_run_constrained_unit() {
-    local source_root="$1" results_dir="$2" results_path result_count
+    local source_root="$1" results_dir="$2" results_path result_count constrained_tfm
     if ! lt_prepare unit "$source_root" "$results_dir" "constrained wall-clock - "; then
         return 2
     fi
     results_path="$LT_PREPARE_RESULTS_PATH"
     lt_out "linuxtest: net481 skipped (Windows-only)."
-    lt_run_constrained_segment "$results_path" "$LT_CONSTRAINED_DEFAULT_TFM"
+    constrained_tfm="$LT_CONSTRAINED_DEFAULT_TFM"
+    if [ "$LT_TFM_SPECIFIED" -eq 1 ]; then
+        constrained_tfm="$LT_TFM_NORMALIZED"
+    fi
+    lt_run_constrained_segment "$results_path" "$constrained_tfm"
     lt_print_constrained_outcome
     result_count="$(lt_count_wallclock_result_files "$results_path")"
     if [ "$LT_WC_STATUS" = "PASS" ]; then
@@ -1378,7 +1527,7 @@ lt_run_constrained_unit() {
 }
 
 lt_run_all_constrained() {
-    local source_root="$1" results_dir="$2" results_path unit_count wallclock_count reason
+    local source_root="$1" results_dir="$2" results_path unit_count wallclock_count reason constrained_tfm
     if ! lt_prepare all "$source_root" "$results_dir"; then
         return 2
     fi
@@ -1387,7 +1536,11 @@ lt_run_all_constrained() {
     lt_run_unconstrained_segments "$results_path" "$source_root"
     unit_count="$LT_UC_RESULT_COUNT"
     lt_out "linuxtest: net481 skipped (Windows-only)."
-    lt_run_constrained_segment "$results_path" "$LT_CONSTRAINED_DEFAULT_TFM"
+    constrained_tfm="$LT_CONSTRAINED_DEFAULT_TFM"
+    if [ "$LT_TFM_SPECIFIED" -eq 1 ]; then
+        constrained_tfm="$LT_TFM_NORMALIZED"
+    fi
+    lt_run_constrained_segment "$results_path" "$constrained_tfm"
     lt_print_constrained_outcome
     wallclock_count="$(lt_count_wallclock_result_files "$results_path")"
 
@@ -1452,11 +1605,38 @@ lt_run_clean() {
         fi
     fi
 
-    if [ "$image_absent" -eq 1 ]; then
-        lt_out "linuxtest: PASS (clean) - image '${LT_IMAGE_NAME}' not found; nothing to remove"
-    else
-        lt_out "linuxtest: PASS (clean) - image '${LT_IMAGE_NAME}' removed"
+    if [ "$LT_REMOVE_NUGET_VOLUME" -ne 1 ]; then
+        if [ "$image_absent" -eq 1 ]; then
+            lt_out "linuxtest: PASS (clean) - image '${LT_IMAGE_NAME}' not found; nothing to remove"
+        else
+            lt_out "linuxtest: PASS (clean) - image '${LT_IMAGE_NAME}' removed"
+        fi
+        return 0
     fi
+
+    local volume_absent=0 image_text volume_text
+    if ! docker volume inspect "$LT_NUGET_VOLUME_NAME" > /dev/null 2>&1; then
+        volume_absent=1
+    else
+        docker volume rm "$LT_NUGET_VOLUME_NAME"
+        rc=$?
+        if [ "$rc" -ne 0 ]; then
+            lt_fail_summary clean "could not remove the NuGet volume (docker volume rm exit code ${rc})" ""
+            return 2
+        fi
+    fi
+
+    if [ "$image_absent" -eq 1 ]; then
+        image_text="image '${LT_IMAGE_NAME}' not found; nothing to remove"
+    else
+        image_text="image '${LT_IMAGE_NAME}' removed"
+    fi
+    if [ "$volume_absent" -eq 1 ]; then
+        volume_text="NuGet volume '${LT_NUGET_VOLUME_NAME}' not found; nothing to remove"
+    else
+        volume_text="NuGet volume '${LT_NUGET_VOLUME_NAME}' removed"
+    fi
+    lt_out "linuxtest: PASS (clean) - ${image_text}; ${volume_text}"
     return 0
 }
 
@@ -1485,6 +1665,21 @@ lt_main() {
 
     if { [ "$LT_MODE" = "unit" ] || [ "$LT_MODE" = "all" ] || [ "$LT_MODE" = "clean" ]; } && [ -n "$LT_FIRST_RESERVED" ]; then
         lt_err "linuxtest: error: option '${LT_FIRST_RESERVED}' is not implemented yet and cannot be used with '${LT_MODE}'."
+        lt_usage_lines >&2
+        return 2
+    fi
+
+    if [ "$LT_MODE" = "clean" ] && [ -n "$LT_FIRST_CLEAN_FILTER_SPELLING" ]; then
+        lt_err "linuxtest: error: option '${LT_FIRST_CLEAN_FILTER_SPELLING}' cannot be used with 'clean'."
+        lt_usage_lines >&2
+        return 2
+    fi
+    if { [ "$LT_MODE" = "unit" ] || [ "$LT_MODE" = "all" ]; } && [ "$LT_REMOVE_NUGET_VOLUME" -eq 1 ]; then
+        local spelling="$LT_REMOVE_NUGET_VOLUME_SPELLING"
+        if [ -z "$spelling" ]; then
+            spelling="--remove-nuget-volume"
+        fi
+        lt_err "linuxtest: error: option '${spelling}' cannot be used with '${LT_MODE}'."
         lt_usage_lines >&2
         return 2
     fi

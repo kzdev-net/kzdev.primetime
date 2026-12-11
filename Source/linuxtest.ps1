@@ -10,21 +10,28 @@
     unit    Run the unconstrained Linux unit surface in the container (default): verify the setup, build the
             image, verify the SDK and runtimes inside it, run the five unit projects on every derived test
             target framework (net8.0 then net10.0 today), skip net481 visibly, and print a PASS or FAIL summary.
-            With -ConstrainedWallClock, run only the constrained wall-clock tests.
+            With -ConstrainedWallClock, run only the constrained wall-clock tests. -Tfm limits the run to one
+            derived test target framework, including constrained runs. -TestFilter restricts unconstrained
+            tests with --filter and applies the constrained class/VSTest mapping when -ConstrainedWallClock is set.
     all     Run the same unconstrained Linux unit surface as 'unit'. Does not run the constrained wall-clock
             tests unless -ConstrainedWallClock is set; then it runs the unconstrained suite first, then the
             constrained wall-clock tests. Reports every selected TFM failure and every constrained failure.
+            -Tfm and -TestFilter apply to the surfaces this mode runs.
     check   Verify the setup without building or running tests: derive the SDK line and runtime channels from
             the target frameworks, verify Source/global.json is on that SDK line, verify Docker is reachable in
             Linux containers mode, and verify the results directory can be used.
     clean   Remove the Linux test image (primetime-linux-tests). A missing image is not an error. Refuses
             (exit 2) when containers created from the image exist; it never removes containers or host results.
+            Without -RemoveNugetVolume the NuGet cache volume is left in place. With -RemoveNugetVolume the
+            volume primetime-linux-nuget is also removed after the image. A missing volume is not an error.
 
   Options (parsed by this script, not by the PowerShell parameter binder, so that usage errors exit 2):
     -ResultsDir <path>            Results directory (default: <repo>/TestResults/linux). Active for unit and all.
-    -Tfm <tfm>                    Limit unit and all runs to one derived test target framework (for example net8.0).
-                                  Not implemented yet.
-    -TestFilter <expr>            Restrict tests with a filter expression. Not implemented yet.
+    -Tfm <tfm>                    Limit unit and all runs to one derived test target framework (for example net8.0),
+                                  including constrained runs.
+    -TestFilter <expr>            Restrict unconstrained tests with a --filter expression. When
+                                  -ConstrainedWallClock is set, a class name maps to -class and a VSTest-style
+                                  expression uses serialized dotnet test.
     -Coverage                     Collect Cobertura coverage for unconstrained unit and all runs (default off).
                                   Not implemented yet.
     -ConstrainedWallClock         Run the constrained wall-clock tests with one CPU and serialized xUnit.
@@ -33,8 +40,8 @@
                                   entire KZDev.SystemClock.PrimeTime.UnitTests, Release, net10.0.
                                   all without this option does not run the constrained tests. clean does not
                                   accept this option.
-    -RemoveNugetVolume            With 'clean', also remove the NuGet cache volume primetime-linux-nuget.
-                                  Not implemented yet.
+    -RemoveNugetVolume            Valid only with 'clean'. Also remove the NuGet cache volume
+                                  primetime-linux-nuget.
     -Help                         Show usage and exit 0.
 
   Exit codes: 0 = pass, 1 = the test run executed and failed, 2 = no test verdict exists (guard, usage, or
@@ -99,9 +106,11 @@ function Get-LtUsageLines {
         '',
         'Options:',
         '  -ResultsDir <path>            Results directory (default: <repo>/TestResults/linux).',
-        '  -Tfm <tfm>                    Limit unit and all runs to one test target framework (for example net8.0).',
-        '                                Not implemented yet.',
-        '  -TestFilter <expr>            Restrict tests with a filter expression. Not implemented yet.',
+        '  -Tfm <tfm>                    Limit unit and all runs to one derived test target framework',
+        '                                (for example net8.0), including constrained runs.',
+        '  -TestFilter <expr>            Restrict unconstrained tests with a --filter expression. When',
+        '                                -ConstrainedWallClock is set, a class name maps to -class and a',
+        '                                VSTest-style expression uses serialized dotnet test.',
         '  -Coverage                     Collect Cobertura coverage for unconstrained unit and all runs (default off).',
         '                                Not implemented yet.',
         '  -ConstrainedWallClock         Run the constrained wall-clock tests with one CPU and serialized xUnit.',
@@ -110,8 +119,8 @@ function Get-LtUsageLines {
         '                                entire KZDev.SystemClock.PrimeTime.UnitTests, Release, net10.0.',
         '                                all without this option does not run the constrained tests. clean does not',
         '                                accept this option.',
-        '  -RemoveNugetVolume            With clean, also remove the NuGet cache volume primetime-linux-nuget.',
-        '                                Not implemented yet.',
+        '  -RemoveNugetVolume            Valid only with clean. Also remove the NuGet cache volume',
+        '                                primetime-linux-nuget.',
         '  -Help                         Show this help and exit 0.',
         '',
         'Exit codes: 0 = pass, 1 = test failure, 2 = guard, usage, or environment problem (nothing was tested).')
@@ -182,8 +191,9 @@ function ConvertFrom-LtArguments {
         RemoveNugetVolumeSpelling = $null
         CoverageSpelling          = $null
         ConstrainedWallClockSpelling = $null
+        FirstCleanFilterSpelling  = $null
     }
-    $reservedKeys = @('Tfm', 'TestFilter', 'Coverage', 'RemoveNugetVolume')
+    $reservedKeys = @('Coverage')
     $valueOptions = @{
         'resultsdir' = 'ResultsDir'
         'tfm'        = 'Tfm'
@@ -240,11 +250,17 @@ function ConvertFrom-LtArguments {
                 if ($null -eq $parsed.TfmSpelling) {
                     $parsed.TfmSpelling = $arg
                 }
+                if ($null -eq $parsed.FirstCleanFilterSpelling) {
+                    $parsed.FirstCleanFilterSpelling = $arg
+                }
             }
             if ($key -eq 'TestFilter') {
                 $parsed.TestFilterSpecified = $true
                 if ($null -eq $parsed.TestFilterSpelling) {
                     $parsed.TestFilterSpelling = $arg
+                }
+                if ($null -eq $parsed.FirstCleanFilterSpelling) {
+                    $parsed.FirstCleanFilterSpelling = $arg
                 }
             }
             $value = $null
@@ -870,6 +886,10 @@ function Invoke-LtCheck {
             Write-LtOut $warning
         }
     }
+    $directoryWarning = Get-LtResultsDirectoryWarning -ResultsPath $resultsPath -SourceRoot $SourceRoot
+    if ($directoryWarning.Length -gt 0) {
+        Write-LtOut $directoryWarning
+    }
 
     if ($problems -eq 0) {
         Write-LtOut 'linuxtest: PASS (check)'
@@ -880,7 +900,7 @@ function Invoke-LtCheck {
 }
 
 # Returns the warning text when the results directory is inside the Source build context and no path segment below
-# Source is excluded by Source/.dockerignore; otherwise an empty string. Unused by check in this phase.
+# Source is excluded by Source/.dockerignore; otherwise an empty string. Used by check, unit, and all.
 function Get-LtResultsDirectoryWarning {
     param([string]$ResultsPath, [string]$SourceRoot)
 
@@ -1011,21 +1031,71 @@ function Get-LtExecutionTestTfms {
             } })
 }
 
-# Shared prepare sequence of the run modes: guard sequence, results directory creation, one image build, and one
-# in-image assertion. Prints the FAIL summary itself when a step fails. Returns Ok, ResultsPath, and Derivation.
+# Validates a -Tfm value against the derived test target frameworks. Returns Ok, Normalized, and Reason.
+function Test-LtTfmFilter {
+    param([string]$Value, [string[]]$TestTfms)
+
+    $result = [pscustomobject]@{ Ok = $false; Normalized = ''; Reason = '' }
+    if ($Value -ieq 'net481') {
+        $result.Reason = "unknown test target framework '" + $Value + "'"
+        return $result
+    }
+    $match = [regex]::Match($Value, '^net([0-9]+)\.([0-9]+)$', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    if (-not $match.Success) {
+        $result.Reason = "invalid target framework filter '" + $Value + "'"
+        return $result
+    }
+    $normalized = 'net' + [string][int]$match.Groups[1].Value + '.' + [string][int]$match.Groups[2].Value
+    $found = $false
+    foreach ($candidate in @($TestTfms)) {
+        if ([string]$candidate -ceq $normalized) {
+            $found = $true
+            break
+        }
+    }
+    if (-not $found) {
+        $result.Reason = "unknown test target framework '" + $Value + "'"
+        return $result
+    }
+    $result.Ok = $true
+    $result.Normalized = $normalized
+    return $result
+}
+
+# Shared prepare sequence of the run modes: guard sequence, TFM filter validation, results directory creation,
+# one image build, and one in-image assertion. Prints the FAIL summary itself when a step fails.
+# Returns Ok, ResultsPath, Derivation, and NormalizedTfm.
 function Invoke-LtPrepare {
-    param([string]$Mode, [string]$SourceRoot, [string]$ResultsDir, [string]$FailPrefix)
+    param(
+        [string]$Mode,
+        [string]$SourceRoot,
+        [string]$ResultsDir,
+        [string]$FailPrefix,
+        [string]$Tfm,
+        [bool]$TfmSpecified)
 
     if ($null -eq $FailPrefix) {
         $FailPrefix = ''
     }
-    $outcome = [pscustomobject]@{ Ok = $false; ResultsPath = ''; Derivation = $null }
+    if ($null -eq $Tfm) {
+        $Tfm = ''
+    }
+    $outcome = [pscustomobject]@{ Ok = $false; ResultsPath = ''; Derivation = $null; NormalizedTfm = '' }
     $guard = Invoke-LtGuardSequence -Mode $Mode -SourceRoot $SourceRoot -ResultsDir $ResultsDir
     if (-not $guard.Ok) {
         Write-LtFailSummary -Mode $Mode -Reason ($FailPrefix + $guard.Reason) -ResultsPath ''
         return $outcome
     }
     $resultsPath = $guard.ResultsPath
+
+    if ($TfmSpecified) {
+        $tfmCheck = Test-LtTfmFilter -Value $Tfm -TestTfms @($guard.Derivation.TestTfms)
+        if (-not $tfmCheck.Ok) {
+            Write-LtFailSummary -Mode $Mode -Reason ($FailPrefix + $tfmCheck.Reason) -ResultsPath ''
+            return $outcome
+        }
+        $outcome.NormalizedTfm = $tfmCheck.Normalized
+    }
 
     try {
         [void][System.IO.Directory]::CreateDirectory($resultsPath)
@@ -1154,12 +1224,51 @@ function Test-LtTfmResultEvidence {
     return $outcome
 }
 
+# Filtered unconstrained evidence after exit 0. Does not require the five-project unfiltered set.
+function Test-LtFilteredUnconstrainedEvidence {
+    param([string]$ResultsPath, [string]$Tfm)
+
+    $outcome = [pscustomobject]@{ Ok = $false; Reason = ''; ResultFiles = 0 }
+    $resultFiles = @(Get-LtResultFiles -ResultsPath $ResultsPath)
+    if ($resultFiles.Count -eq 0) {
+        $outcome.Reason = 'no test result files were produced'
+        return $outcome
+    }
+
+    $tfmFiles = @($resultFiles | Where-Object {
+            Test-LtFileIdentifiesTfm -FileName ([System.IO.Path]::GetFileName($_)) -Tfm $Tfm
+        })
+    $filesToInspect = $tfmFiles
+    if ($filesToInspect.Count -eq 0) {
+        $filesToInspect = $resultFiles
+    }
+
+    $outcome.Ok = $true
+    $outcome.ResultFiles = $filesToInspect.Count
+    return $outcome
+}
+
 # Runs unconstrained unit tests for one TFM. Returns Status (PASS, FAIL, or ERROR), Reason, ResultFiles, and ExitCode.
 function Invoke-LtUnconstrainedTfm {
-    param([string]$ResultsPath, [string]$Tfm, [string]$SourceRoot)
+    param(
+        [string]$ResultsPath,
+        [string]$Tfm,
+        [string]$SourceRoot,
+        [string]$TestFilter,
+        [bool]$FilterSpecified,
+        [bool]$AppendFramework)
 
+    if ($null -eq $TestFilter) {
+        $TestFilter = ''
+    }
     $segment = [pscustomobject]@{ Status = 'PASS'; Reason = ''; ResultFiles = 0; ExitCode = 0 }
-    Write-LtOut ('linuxtest: running unit tests in the container (Release, ' + $Tfm + ') ...')
+    if ($FilterSpecified) {
+        Write-LtOut ('linuxtest: running unit tests in the container (Release, ' + $Tfm + ', filter: ' + $TestFilter +
+            ') ...')
+    }
+    else {
+        Write-LtOut ('linuxtest: running unit tests in the container (Release, ' + $Tfm + ') ...')
+    }
     $readmePath = Join-Path ([System.IO.Path]::GetDirectoryName($SourceRoot)) 'README.md'
     $runArguments = @(
         'run', '--rm',
@@ -1172,6 +1281,12 @@ function Invoke-LtUnconstrainedTfm {
         'dotnet', 'test', $script:LtSolutionFileName, '-c', 'Release', '--no-build', '-f', $Tfm,
         '--logger', 'xunit;LogFileName={assembly}.{framework}.results.xml',
         '--results-directory', $script:LtContainerResultsPath)
+    # -f and --framework are aliases. Supplying both is rejected by this SDK
+    # ("Option '-f' expects a single argument but 2 were provided."). Keep -f so
+    # framework selection cannot be omitted; the selected TFM is already passed via -f.
+    if ($FilterSpecified) {
+        $runArguments += @('--filter', $TestFilter)
+    }
     $exitCode = Invoke-LtDocker -Arguments $runArguments
     $segment.ExitCode = $exitCode
     if (($exitCode -ge 125) -and ($exitCode -le 127)) {
@@ -1180,12 +1295,22 @@ function Invoke-LtUnconstrainedTfm {
         return $segment
     }
     if ($exitCode -ne 0) {
+        if ($FilterSpecified) {
+            $segment.Status = 'FAIL'
+            $segment.Reason = 'tests failed (container exit code ' + $exitCode + ')'
+            return $segment
+        }
         $segment.Status = 'FAIL'
         $segment.Reason = 'tests failed (container exit code ' + $exitCode + ')'
         return $segment
     }
 
-    $evidence = Test-LtTfmResultEvidence -ResultsPath $ResultsPath -Tfm $Tfm
+    if ($FilterSpecified) {
+        $evidence = Test-LtFilteredUnconstrainedEvidence -ResultsPath $ResultsPath -Tfm $Tfm
+    }
+    else {
+        $evidence = Test-LtTfmResultEvidence -ResultsPath $ResultsPath -Tfm $Tfm
+    }
     if (-not $evidence.Ok) {
         $segment.Status = 'ERROR'
         $segment.Reason = $evidence.Reason
@@ -1202,12 +1327,28 @@ function Get-LtJoinedNames {
 
 # Runs every selected unconstrained Linux TFM and continues after a TFM failure. Does not print the final summary.
 function Invoke-LtUnconstrainedSegments {
-    param([string]$ResultsPath, [object]$Derivation, [string]$SourceRoot)
+    param(
+        [string]$ResultsPath,
+        [object]$Derivation,
+        [string]$SourceRoot,
+        [string]$NormalizedTfm,
+        [string]$TestFilter,
+        [bool]$FilterSpecified,
+        [bool]$AppendFramework)
 
-    $tfms = @(Get-LtExecutionTestTfms -Derivation $Derivation)
+    if ($null -eq $NormalizedTfm) {
+        $NormalizedTfm = ''
+    }
+    if ([string]::IsNullOrEmpty($NormalizedTfm)) {
+        $tfms = @(Get-LtExecutionTestTfms -Derivation $Derivation)
+    }
+    else {
+        $tfms = @($NormalizedTfm)
+    }
     $outcomes = New-Object System.Collections.Generic.List[object]
     foreach ($tfm in $tfms) {
-        $segment = Invoke-LtUnconstrainedTfm -ResultsPath $ResultsPath -Tfm $tfm -SourceRoot $SourceRoot
+        $segment = Invoke-LtUnconstrainedTfm -ResultsPath $ResultsPath -Tfm $tfm -SourceRoot $SourceRoot `
+            -TestFilter $TestFilter -FilterSpecified $FilterSpecified -AppendFramework $AppendFramework
         if ($segment.Status -eq 'PASS') {
             Write-LtOut ('linuxtest: ' + $tfm + ' - PASS (' + $segment.ResultFiles + ' result file(s))')
         }
@@ -1230,9 +1371,17 @@ function Invoke-LtUnconstrainedSegments {
 
 # Unconstrained runner shared by unit and all. Attempts every selected Linux TFM and continues after a TFM failure.
 function Invoke-LtUnconstrainedRun {
-    param([string]$Mode, [string]$SourceRoot, [string]$ResultsDir)
+    param(
+        [string]$Mode,
+        [string]$SourceRoot,
+        [string]$ResultsDir,
+        [string]$Tfm,
+        [bool]$TfmSpecified,
+        [string]$TestFilter,
+        [bool]$FilterSpecified)
 
-    $prepared = Invoke-LtPrepare -Mode $Mode -SourceRoot $SourceRoot -ResultsDir $ResultsDir
+    $prepared = Invoke-LtPrepare -Mode $Mode -SourceRoot $SourceRoot -ResultsDir $ResultsDir -Tfm $Tfm `
+        -TfmSpecified $TfmSpecified
     if (-not $prepared.Ok) {
         return 2
     }
@@ -1241,7 +1390,8 @@ function Invoke-LtUnconstrainedRun {
     Write-LtOut 'linuxtest: net481 skipped (Windows-only).'
 
     $run = Invoke-LtUnconstrainedSegments -ResultsPath $resultsPath -Derivation $prepared.Derivation `
-        -SourceRoot $SourceRoot
+        -SourceRoot $SourceRoot -NormalizedTfm $prepared.NormalizedTfm -TestFilter $TestFilter `
+        -FilterSpecified $FilterSpecified -AppendFramework $TfmSpecified
     $outcomes = $run.Outcomes
     $tfms = @($run.Tfms)
     $failed = @($outcomes | Where-Object { $_.Status -eq 'FAIL' })
@@ -1339,6 +1489,23 @@ function Test-LtConstrainedResultEvidence {
     return $outcome
 }
 
+function Test-LtFilteredConstrainedResultEvidence {
+    param([string]$ResultsPath, [string]$Tfm)
+
+    $outcome = [pscustomobject]@{ Ok = $false; Reason = ''; ResultFiles = 0 }
+    foreach ($project in $script:LtConstrainedProjects) {
+        $expectedName = $project + '.' + $Tfm + $script:LtResultFilePattern
+        $expectedPath = Join-Path (Join-Path $ResultsPath $script:LtWallClockDirectoryName) $expectedName
+        if (-not [System.IO.File]::Exists($expectedPath)) {
+            $outcome.Reason = 'no test result files were produced'
+            return $outcome
+        }
+    }
+    $outcome.Ok = $true
+    $outcome.ResultFiles = @(Get-LtWallClockResultFiles -ResultsPath $ResultsPath).Count
+    return $outcome
+}
+
 function Test-LtDerivedTestTfm {
     param([object]$Derivation, [string]$Tfm)
 
@@ -1352,8 +1519,16 @@ function Test-LtDerivedTestTfm {
 
 # Runs the constrained wall-clock container after prepare. Returns Status, Reason, ResultFiles, and ExitCode.
 function Invoke-LtConstrainedSegment {
-    param([string]$ResultsPath, [object]$Derivation, [string]$Tfm)
+    param(
+        [string]$ResultsPath,
+        [object]$Derivation,
+        [string]$Tfm,
+        [string]$TestFilter,
+        [bool]$FilterSpecified)
 
+    if ($null -eq $TestFilter) {
+        $TestFilter = ''
+    }
     $segment = [pscustomobject]@{ Status = 'PASS'; Reason = ''; ResultFiles = 0; ExitCode = 0 }
     if (-not (Test-LtDerivedTestTfm -Derivation $Derivation -Tfm $Tfm)) {
         $segment.Status = 'ERROR'
@@ -1372,8 +1547,14 @@ function Invoke-LtConstrainedSegment {
         return $segment
     }
 
-    Write-LtOut ('linuxtest: running constrained wall-clock tests in the container (Release, ' + $Tfm +
-        ', one CPU, serialized xUnit) ...')
+    if ($FilterSpecified) {
+        Write-LtOut ('linuxtest: running constrained wall-clock tests in the container (Release, ' + $Tfm +
+            ', one CPU, serialized xUnit, filter: ' + $TestFilter + ') ...')
+    }
+    else {
+        Write-LtOut ('linuxtest: running constrained wall-clock tests in the container (Release, ' + $Tfm +
+            ', one CPU, serialized xUnit) ...')
+    }
     $runArguments = @(
         'run', '--rm',
         '--cpus=1',
@@ -1381,9 +1562,11 @@ function Invoke-LtConstrainedSegment {
         '--mount', ('type=volume,source=' + $script:LtNugetVolumeName + ',target=' + $script:LtNugetPackagesPath),
         '-e', ('NUGET_PACKAGES=' + $script:LtNugetPackagesPath),
         '--mount', ('type=bind,source=' + $ResultsPath + ',target=' + $script:LtContainerResultsPath),
-        '-e', ('LINUXTEST_WALLCLOCK_TFM=' + $Tfm),
-        $script:LtImageName,
-        'bash', '/app/linuxtest-wallclock.sh')
+        '-e', ('LINUXTEST_WALLCLOCK_TFM=' + $Tfm))
+    if ($FilterSpecified) {
+        $runArguments += @('-e', ('LINUXTEST_TEST_FILTER=' + $TestFilter))
+    }
+    $runArguments += @($script:LtImageName, 'bash', '/app/linuxtest-wallclock.sh')
     $exitCode = Invoke-LtDocker -Arguments $runArguments
     $segment.ExitCode = $exitCode
     if (($exitCode -ge 125) -and ($exitCode -le 127)) {
@@ -1402,7 +1585,12 @@ function Invoke-LtConstrainedSegment {
         return $segment
     }
 
-    $evidence = Test-LtConstrainedResultEvidence -ResultsPath $ResultsPath -Tfm $Tfm
+    if ($FilterSpecified) {
+        $evidence = Test-LtFilteredConstrainedResultEvidence -ResultsPath $ResultsPath -Tfm $Tfm
+    }
+    else {
+        $evidence = Test-LtConstrainedResultEvidence -ResultsPath $ResultsPath -Tfm $Tfm
+    }
     if (-not $evidence.Ok) {
         $segment.Status = 'ERROR'
         $segment.Reason = $evidence.Reason
@@ -1459,18 +1647,28 @@ function Get-LtAllConstrainedFailureReason {
 }
 
 function Invoke-LtConstrainedUnitRun {
-    param([string]$SourceRoot, [string]$ResultsDir)
+    param(
+        [string]$SourceRoot,
+        [string]$ResultsDir,
+        [string]$Tfm,
+        [bool]$TfmSpecified,
+        [string]$TestFilter,
+        [bool]$FilterSpecified)
 
     $prepared = Invoke-LtPrepare -Mode 'unit' -SourceRoot $SourceRoot -ResultsDir $ResultsDir `
-        -FailPrefix 'constrained wall-clock - '
+        -FailPrefix 'constrained wall-clock - ' -Tfm $Tfm -TfmSpecified $TfmSpecified
     if (-not $prepared.Ok) {
         return 2
     }
     $resultsPath = $prepared.ResultsPath
     Write-LtOut 'linuxtest: net481 skipped (Windows-only).'
 
+    $constrainedTfm = $script:LtConstrainedDefaultTfm
+    if ($TfmSpecified) {
+        $constrainedTfm = $prepared.NormalizedTfm
+    }
     $segment = Invoke-LtConstrainedSegment -ResultsPath $resultsPath -Derivation $prepared.Derivation `
-        -Tfm $script:LtConstrainedDefaultTfm
+        -Tfm $constrainedTfm -TestFilter $TestFilter -FilterSpecified $FilterSpecified
     Write-LtConstrainedOutcome -Segment $segment
     $resultCount = @(Get-LtWallClockResultFiles -ResultsPath $resultsPath).Count
 
@@ -1488,9 +1686,16 @@ function Invoke-LtConstrainedUnitRun {
 }
 
 function Invoke-LtAllConstrainedRun {
-    param([string]$SourceRoot, [string]$ResultsDir)
+    param(
+        [string]$SourceRoot,
+        [string]$ResultsDir,
+        [string]$Tfm,
+        [bool]$TfmSpecified,
+        [string]$TestFilter,
+        [bool]$FilterSpecified)
 
-    $prepared = Invoke-LtPrepare -Mode 'all' -SourceRoot $SourceRoot -ResultsDir $ResultsDir
+    $prepared = Invoke-LtPrepare -Mode 'all' -SourceRoot $SourceRoot -ResultsDir $ResultsDir -Tfm $Tfm `
+        -TfmSpecified $TfmSpecified
     if (-not $prepared.Ok) {
         return 2
     }
@@ -1498,13 +1703,18 @@ function Invoke-LtAllConstrainedRun {
 
     Write-LtOut 'linuxtest: net481 skipped (Windows-only).'
     $run = Invoke-LtUnconstrainedSegments -ResultsPath $resultsPath -Derivation $prepared.Derivation `
-        -SourceRoot $SourceRoot
+        -SourceRoot $SourceRoot -NormalizedTfm $prepared.NormalizedTfm -TestFilter $TestFilter `
+        -FilterSpecified $FilterSpecified -AppendFramework $TfmSpecified
     $outcomes = @($run.Outcomes)
     $unitCount = [int]$run.ResultCount
 
     Write-LtOut 'linuxtest: net481 skipped (Windows-only).'
+    $constrainedTfm = $script:LtConstrainedDefaultTfm
+    if ($TfmSpecified) {
+        $constrainedTfm = $prepared.NormalizedTfm
+    }
     $constrained = Invoke-LtConstrainedSegment -ResultsPath $resultsPath -Derivation $prepared.Derivation `
-        -Tfm $script:LtConstrainedDefaultTfm
+        -Tfm $constrainedTfm -TestFilter $TestFilter -FilterSpecified $FilterSpecified
     Write-LtConstrainedOutcome -Segment $constrained
     $wallClockCount = @(Get-LtWallClockResultFiles -ResultsPath $resultsPath).Count
 
@@ -1529,6 +1739,8 @@ function Invoke-LtAllConstrainedRun {
 }
 
 function Invoke-LtClean {
+    param([bool]$RemoveNugetVolume)
+
     Write-LtOut 'linuxtest clean'
 
     $docker = Test-LtDockerPreflight
@@ -1578,11 +1790,38 @@ function Invoke-LtClean {
                 -Reason ('could not remove the image (docker rmi exit code ' + $exitCode + ')')
             return 2
         }
-        Write-LtOut ("linuxtest: PASS (clean) - image '" + $script:LtImageName + "' removed")
+    }
+
+    if (-not $RemoveNugetVolume) {
+        if ($imageAbsent) {
+            Write-LtOut ("linuxtest: PASS (clean) - image '" + $script:LtImageName + "' not found; nothing to remove")
+        }
+        else {
+            Write-LtOut ("linuxtest: PASS (clean) - image '" + $script:LtImageName + "' removed")
+        }
         return 0
     }
 
-    Write-LtOut ("linuxtest: PASS (clean) - image '" + $script:LtImageName + "' not found; nothing to remove")
+    $volumeInspect = Invoke-LtDockerCapture -Arguments @('volume', 'inspect', $script:LtNugetVolumeName)
+    $volumeAbsent = (-not $volumeInspect.Started) -or ($volumeInspect.ExitCode -ne 0)
+    if (-not $volumeAbsent) {
+        $volumeExit = Invoke-LtDocker -Arguments @('volume', 'rm', $script:LtNugetVolumeName)
+        if ($volumeExit -ne 0) {
+            Write-LtFailSummary -Mode 'clean' -ResultsPath '' `
+                -Reason ('could not remove the NuGet volume (docker volume rm exit code ' + $volumeExit + ')')
+            return 2
+        }
+    }
+
+    $imageText = "image '" + $script:LtImageName + "' removed"
+    if ($imageAbsent) {
+        $imageText = "image '" + $script:LtImageName + "' not found; nothing to remove"
+    }
+    $volumeText = "NuGet volume '" + $script:LtNugetVolumeName + "' removed"
+    if ($volumeAbsent) {
+        $volumeText = "NuGet volume '" + $script:LtNugetVolumeName + "' not found; nothing to remove"
+    }
+    Write-LtOut ('linuxtest: PASS (clean) - ' + $imageText + '; ' + $volumeText)
     return 0
 }
 
@@ -1626,6 +1865,25 @@ function Invoke-LtMain {
         return 2
     }
 
+    if (($parsed.Mode -eq 'clean') -and ($null -ne $parsed.FirstCleanFilterSpelling)) {
+        Write-LtErr ("linuxtest: error: option '" + $parsed.FirstCleanFilterSpelling + "' cannot be used with 'clean'.")
+        foreach ($line in (Get-LtUsageLines)) {
+            Write-LtErr $line
+        }
+        return 2
+    }
+    if ((($parsed.Mode -eq 'unit') -or ($parsed.Mode -eq 'all')) -and $parsed.RemoveNugetVolume) {
+        $spelling = $parsed.RemoveNugetVolumeSpelling
+        if ([string]::IsNullOrEmpty($spelling)) {
+            $spelling = '-RemoveNugetVolume'
+        }
+        Write-LtErr ("linuxtest: error: option '" + $spelling + "' cannot be used with '" + $parsed.Mode + "'.")
+        foreach ($line in (Get-LtUsageLines)) {
+            Write-LtErr $line
+        }
+        return 2
+    }
+
     $sourceRoot = Get-LtSourceRoot
     if ($parsed.Mode -eq 'check') {
         return (Invoke-LtCheck -SourceRoot $sourceRoot -ResultsDir $parsed.ResultsDir)
@@ -1633,13 +1891,19 @@ function Invoke-LtMain {
     if (($parsed.Mode -eq 'unit') -or ($parsed.Mode -eq 'all')) {
         if ($parsed.ConstrainedWallClock) {
             if ($parsed.Mode -eq 'unit') {
-                return (Invoke-LtConstrainedUnitRun -SourceRoot $sourceRoot -ResultsDir $parsed.ResultsDir)
+                return (Invoke-LtConstrainedUnitRun -SourceRoot $sourceRoot -ResultsDir $parsed.ResultsDir `
+                    -Tfm $parsed.Tfm -TfmSpecified $parsed.TfmSpecified -TestFilter $parsed.TestFilter `
+                    -FilterSpecified $parsed.TestFilterSpecified)
             }
-            return (Invoke-LtAllConstrainedRun -SourceRoot $sourceRoot -ResultsDir $parsed.ResultsDir)
+            return (Invoke-LtAllConstrainedRun -SourceRoot $sourceRoot -ResultsDir $parsed.ResultsDir `
+                -Tfm $parsed.Tfm -TfmSpecified $parsed.TfmSpecified -TestFilter $parsed.TestFilter `
+                -FilterSpecified $parsed.TestFilterSpecified)
         }
-        return (Invoke-LtUnconstrainedRun -Mode $parsed.Mode -SourceRoot $sourceRoot -ResultsDir $parsed.ResultsDir)
+        return (Invoke-LtUnconstrainedRun -Mode $parsed.Mode -SourceRoot $sourceRoot -ResultsDir $parsed.ResultsDir `
+            -Tfm $parsed.Tfm -TfmSpecified $parsed.TfmSpecified -TestFilter $parsed.TestFilter `
+            -FilterSpecified $parsed.TestFilterSpecified)
     }
-    return (Invoke-LtClean)
+    return (Invoke-LtClean -RemoveNugetVolume $parsed.RemoveNugetVolume)
 }
 
 #endregion
