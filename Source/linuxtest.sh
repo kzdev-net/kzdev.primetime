@@ -30,8 +30,12 @@
 #   --test-filter <expr>           Restrict unconstrained tests with a --filter expression. When
 #                                  --constrained-wall-clock is set, a class name maps to -class and a VSTest-style
 #                                  expression uses serialized dotnet test.
-#   --coverage                     Collect Cobertura coverage for unconstrained unit and all runs (default off).
-#                                  Not implemented yet.
+#   --coverage                     Collect Cobertura XML for unconstrained unit and for the unconstrained surface
+#                                  of all (default off). May combine with --tfm, --test-filter, and --results-dir
+#                                  on unconstrained runs. Cannot be used with constrained wall-clock unit runs.
+#                                  On all --constrained-wall-clock --coverage, coverage applies only to the
+#                                  unconstrained surface. Constrained runs stay coverage-off. Cannot be used
+#                                  with clean.
 #   --constrained-wall-clock       Run the constrained wall-clock tests with one CPU and serialized xUnit.
 #                                  unit runs only those tests. all runs unconstrained tests first, then the
 #                                  constrained tests. Default surface: entire KZDev.PrimeTime.UnitTests and
@@ -69,6 +73,9 @@ LT_CONSTRAINED_PROJECTS=(
 )
 LT_CONSTRAINED_DEFAULT_TFM='net10.0'
 LT_WALLCLOCK_DIRECTORY_NAME='wall-clock'
+LT_CONTAINER_CHOWN_HELPER_PATH='/app/linuxtest-chown.sh'
+LT_COVERAGE_COLLECT_ARGUMENT='XPlat Code Coverage;Format=cobertura'
+LT_COVERAGE_FILE_SUFFIX='.cobertura.xml'
 LT_PROBLEMS=0
 LT_TMP_FILES=""
 
@@ -101,8 +108,12 @@ Options:
   --test-filter <expr>           Restrict unconstrained tests with a --filter expression. When
                                  --constrained-wall-clock is set, a class name maps to -class and a
                                  VSTest-style expression uses serialized dotnet test.
-  --coverage                     Collect Cobertura coverage for unconstrained unit and all runs (default off).
-                                 Not implemented yet.
+  --coverage                     Collect Cobertura XML for unconstrained unit and for the unconstrained
+                                 surface of all (default off). May combine with --tfm, --test-filter, and
+                                 --results-dir on unconstrained runs. Cannot be used with constrained
+                                 wall-clock unit runs. On all --constrained-wall-clock --coverage, coverage
+                                 applies only to the unconstrained surface. Constrained runs stay
+                                 coverage-off. Cannot be used with clean.
   --constrained-wall-clock       Run the constrained wall-clock tests with one CPU and serialized xUnit.
                                  unit runs only those tests. all runs unconstrained tests first, then the
                                  constrained tests. Default surface: entire KZDev.PrimeTime.UnitTests and
@@ -320,7 +331,6 @@ lt_parse_args() {
                 if [ -z "$LT_COVERAGE_SPELLING" ]; then
                     LT_COVERAGE_SPELLING="$arg"
                 fi
-                lt_note_reserved "$arg"
                 LT_COVERAGE=1
                 ;;
             --constrained-wall-clock)
@@ -339,7 +349,6 @@ lt_parse_args() {
                 if [ -z "$LT_COVERAGE_SPELLING" ]; then
                     LT_COVERAGE_SPELLING="${arg%%=*}"
                 fi
-                lt_note_reserved "${arg%%=*}"
                 lt_set_first_error "option '$arg' does not take a value"
                 ;;
             --constrained-wall-clock=*)
@@ -1112,6 +1121,117 @@ lt_filtered_unconstrained_evidence() {
     return 0
 }
 
+# Removes prior Cobertura artifacts so the coverage evidence check refers to this run. Leaves unit XML, wall-clock/,
+# and the results directory itself.
+lt_remove_prior_coverage() {
+    local results_path="$1" file directory nested found
+    if [ ! -d "$results_path" ]; then
+        return 0
+    fi
+    while IFS= read -r file; do
+        [ -z "$file" ] && continue
+        rm -f "$file"
+    done < <(find "$results_path" -maxdepth 1 -type f -name "*${LT_COVERAGE_FILE_SUFFIX}")
+    while IFS= read -r directory; do
+        [ -z "$directory" ] && continue
+        if [ "$(basename "$directory")" = "$LT_WALLCLOCK_DIRECTORY_NAME" ]; then
+            continue
+        fi
+        found=0
+        while IFS= read -r nested; do
+            [ -z "$nested" ] && continue
+            found=1
+            break
+        done < <(find "$directory" -type f -name "*${LT_COVERAGE_FILE_SUFFIX}")
+        if [ "$found" -eq 1 ]; then
+            rm -rf "$directory"
+        fi
+    done < <(find "$results_path" -mindepth 1 -maxdepth 1 -type d)
+}
+
+# Prints Cobertura files under the results tree, excluding anything under wall-clock/. Argument: results-path.
+lt_coverage_files() {
+    local results_path="$1" file
+    if [ ! -d "$results_path" ]; then
+        return 0
+    fi
+    while IFS= read -r file; do
+        [ -z "$file" ] && continue
+        case "$file" in
+            "${results_path}/${LT_WALLCLOCK_DIRECTORY_NAME}" | "${results_path}/${LT_WALLCLOCK_DIRECTORY_NAME}/"*) continue ;;
+        esac
+        printf '%s\n' "$file"
+    done < <(find "$results_path" -type f -name "*${LT_COVERAGE_FILE_SUFFIX}")
+}
+
+# Returns 0 when a filtered unconstrained run executed at least one test. Arguments: results-path, tfm.
+lt_filtered_unconstrained_executed_tests() {
+    local results_path="$1" tfm="$2" file
+    local -a files=() tfm_files=() inspect=()
+    while IFS= read -r file; do
+        [ -z "$file" ] && continue
+        files+=("$file")
+        if lt_file_identifies_tfm "$file" "$tfm"; then
+            tfm_files+=("$file")
+        fi
+    done < <(lt_result_files "$results_path")
+    if [ "${#tfm_files[@]}" -gt 0 ]; then
+        inspect=("${tfm_files[@]}")
+    else
+        inspect=("${files[@]}")
+    fi
+    for file in "${inspect[@]}"; do
+        if lt_result_file_shows_executed_tests "$file"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Applies host-friendly ownership of the bind-mounted results tree to the invoking uid:gid. Returns 0 on success.
+lt_apply_results_ownership() {
+    local results_path="$1" uid gid rc
+    uid="$(id -u)"
+    gid="$(id -g)"
+    docker run --rm --mount "type=bind,source=${results_path},target=${LT_CONTAINER_RESULTS_PATH}" \
+        -e "LINUXTEST_HOST_UID=${uid}" -e "LINUXTEST_HOST_GID=${gid}" \
+        "$LT_IMAGE_NAME" bash "$LT_CONTAINER_CHOWN_HELPER_PATH"
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        return 1
+    fi
+    return 0
+}
+
+# Applies results ownership after an unconstrained segment outcome is known. A passing segment becomes ERROR when
+# ownership fails; a failed or errored segment keeps its status and prints a warning.
+lt_apply_ownership_to_segment() {
+    local results_path="$1"
+    if lt_apply_results_ownership "$results_path"; then
+        return 0
+    fi
+    if [ "$LT_SEG_STATUS" = "PASS" ]; then
+        LT_SEG_STATUS="ERROR"
+        LT_SEG_REASON="could not set results ownership"
+        return 0
+    fi
+    lt_out "linuxtest: warning: could not set results ownership"
+}
+
+# Applies results ownership after a constrained segment outcome is known.
+lt_apply_ownership_to_constrained() {
+    local results_path="$1"
+    if lt_apply_results_ownership "$results_path"; then
+        return 0
+    fi
+    if [ "$LT_WC_STATUS" = "PASS" ]; then
+        LT_WC_STATUS="ERROR"
+        LT_WC_REASON="could not set results ownership"
+        return 0
+    fi
+    lt_out "linuxtest: warning: could not set results ownership"
+}
+
 # Segment outcome: LT_SEG_STATUS is PASS, FAIL, or ERROR; LT_SEG_REASON explains FAIL and ERROR; LT_SEG_FILES is the
 # number of result files counted for PASS; LT_SEG_EXIT is the docker run exit code.
 LT_SEG_STATUS=""
@@ -1128,7 +1248,13 @@ lt_unconstrained_tfm() {
     LT_SEG_EXIT=0
 
     if [ "$LT_TEST_FILTER_SPECIFIED" -eq 1 ]; then
-        lt_out "linuxtest: running unit tests in the container (Release, ${tfm}, filter: ${LT_TEST_FILTER}) ..."
+        if [ "$LT_COVERAGE" -eq 1 ]; then
+            lt_out "linuxtest: running unit tests in the container (Release, ${tfm}, filter: ${LT_TEST_FILTER}, coverage: Cobertura) ..."
+        else
+            lt_out "linuxtest: running unit tests in the container (Release, ${tfm}, filter: ${LT_TEST_FILTER}) ..."
+        fi
+    elif [ "$LT_COVERAGE" -eq 1 ]; then
+        lt_out "linuxtest: running unit tests in the container (Release, ${tfm}, coverage: Cobertura) ..."
     else
         lt_out "linuxtest: running unit tests in the container (Release, ${tfm}) ..."
     fi
@@ -1149,31 +1275,57 @@ lt_unconstrained_tfm() {
     if [ "$LT_TEST_FILTER_SPECIFIED" -eq 1 ]; then
         run_args+=(--filter "$LT_TEST_FILTER")
     fi
+    if [ "$LT_COVERAGE" -eq 1 ]; then
+        run_args+=(--collect "$LT_COVERAGE_COLLECT_ARGUMENT")
+    fi
     docker "${run_args[@]}"
     rc=$?
     LT_SEG_EXIT="$rc"
     if [ "$rc" -ge 125 ] && [ "$rc" -le 127 ]; then
         LT_SEG_STATUS="ERROR"
         LT_SEG_REASON="container could not run the test command (docker run exit code ${rc})"
+        lt_apply_ownership_to_segment "$results_path"
         return 0
     fi
     if [ "$rc" -ne 0 ]; then
         LT_SEG_STATUS="FAIL"
         LT_SEG_REASON="tests failed (container exit code ${rc})"
+        lt_apply_ownership_to_segment "$results_path"
         return 0
     fi
     if [ "$LT_TEST_FILTER_SPECIFIED" -eq 1 ]; then
         if ! lt_filtered_unconstrained_evidence "$results_path" "$tfm"; then
             LT_SEG_STATUS="ERROR"
             LT_SEG_REASON="$LT_EVIDENCE_REASON"
+            lt_apply_ownership_to_segment "$results_path"
             return 0
         fi
     elif ! lt_tfm_result_evidence "$results_path" "$tfm"; then
         LT_SEG_STATUS="ERROR"
         LT_SEG_REASON="$LT_EVIDENCE_REASON"
+        lt_apply_ownership_to_segment "$results_path"
         return 0
     fi
     LT_SEG_FILES="$LT_EVIDENCE_FILES"
+    if [ "$LT_COVERAGE" -eq 1 ]; then
+        local require_coverage=1 coverage_count=0 coverage_file
+        if [ "$LT_TEST_FILTER_SPECIFIED" -eq 1 ] && ! lt_filtered_unconstrained_executed_tests "$results_path" "$tfm"; then
+            require_coverage=0
+        fi
+        if [ "$require_coverage" -eq 1 ]; then
+            while IFS= read -r coverage_file; do
+                [ -z "$coverage_file" ] && continue
+                coverage_count=$((coverage_count + 1))
+            done < <(lt_coverage_files "$results_path")
+            if [ "$coverage_count" -eq 0 ]; then
+                LT_SEG_STATUS="ERROR"
+                LT_SEG_REASON="no coverage files were produced"
+                lt_apply_ownership_to_segment "$results_path"
+                return 0
+            fi
+        fi
+    fi
+    lt_apply_ownership_to_segment "$results_path"
 }
 
 lt_join_names() {
@@ -1221,6 +1373,10 @@ lt_run_unconstrained_segments() {
             [ -z "$tfm" ] && continue
             execution_tfms+=("$tfm")
         done < <(printf '%s\n' "$LT_DV_TEST_TFMS" | sed 's/^net//' | lt_versions_asc | sed 's/^/net/')
+    fi
+
+    if [ "$LT_COVERAGE" -eq 1 ]; then
+        lt_remove_prior_coverage "$results_path"
     fi
 
     for tfm in "${execution_tfms[@]}"; do
@@ -1428,30 +1584,36 @@ lt_run_constrained_segment() {
     if [ "$rc" -ge 125 ] && [ "$rc" -le 127 ]; then
         LT_WC_STATUS="ERROR"
         LT_WC_REASON="container could not run the test command (docker run exit code ${rc})"
+        lt_apply_ownership_to_constrained "$results_path"
         return 0
     fi
     if [ "$rc" -eq 2 ]; then
         LT_WC_STATUS="ERROR"
         LT_WC_REASON="constrained wall-clock runner failed"
+        lt_apply_ownership_to_constrained "$results_path"
         return 0
     fi
     if [ "$rc" -ne 0 ]; then
         LT_WC_STATUS="FAIL"
         LT_WC_REASON="tests failed (container exit code ${rc})"
+        lt_apply_ownership_to_constrained "$results_path"
         return 0
     fi
     if [ "$LT_TEST_FILTER_SPECIFIED" -eq 1 ]; then
         if ! lt_filtered_constrained_result_evidence "$results_path" "$tfm"; then
             LT_WC_STATUS="ERROR"
             LT_WC_REASON="$LT_EVIDENCE_REASON"
+            lt_apply_ownership_to_constrained "$results_path"
             return 0
         fi
     elif ! lt_constrained_result_evidence "$results_path" "$tfm"; then
         LT_WC_STATUS="ERROR"
         LT_WC_REASON="$LT_EVIDENCE_REASON"
+        lt_apply_ownership_to_constrained "$results_path"
         return 0
     fi
     LT_WC_FILES="$LT_EVIDENCE_FILES"
+    lt_apply_ownership_to_constrained "$results_path"
 }
 
 lt_print_constrained_outcome() {
@@ -1680,6 +1842,25 @@ lt_main() {
             spelling="--remove-nuget-volume"
         fi
         lt_err "linuxtest: error: option '${spelling}' cannot be used with '${LT_MODE}'."
+        lt_usage_lines >&2
+        return 2
+    fi
+
+    if [ "$LT_MODE" = "clean" ] && [ "$LT_COVERAGE" -eq 1 ]; then
+        local spelling="$LT_COVERAGE_SPELLING"
+        if [ -z "$spelling" ]; then
+            spelling="--coverage"
+        fi
+        lt_err "linuxtest: error: option '${spelling}' cannot be used with 'clean'."
+        lt_usage_lines >&2
+        return 2
+    fi
+    if [ "$LT_MODE" = "unit" ] && [ "$LT_CONSTRAINED_WALL_CLOCK" -eq 1 ] && [ "$LT_COVERAGE" -eq 1 ]; then
+        local spelling="$LT_COVERAGE_SPELLING"
+        if [ -z "$spelling" ]; then
+            spelling="--coverage"
+        fi
+        lt_err "linuxtest: error: option '${spelling}' cannot be used with constrained wall-clock unit runs."
         lt_usage_lines >&2
         return 2
     fi

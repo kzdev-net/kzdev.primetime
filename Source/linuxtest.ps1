@@ -32,8 +32,12 @@
     -TestFilter <expr>            Restrict unconstrained tests with a --filter expression. When
                                   -ConstrainedWallClock is set, a class name maps to -class and a VSTest-style
                                   expression uses serialized dotnet test.
-    -Coverage                     Collect Cobertura coverage for unconstrained unit and all runs (default off).
-                                  Not implemented yet.
+    -Coverage                     Collect Cobertura XML for unconstrained unit and for the unconstrained surface
+                                  of all (default off). May combine with -Tfm, -TestFilter, and -ResultsDir on
+                                  unconstrained runs. Cannot be used with constrained wall-clock unit runs.
+                                  On all -ConstrainedWallClock -Coverage, coverage applies only to the
+                                  unconstrained surface. Constrained runs stay coverage-off. Cannot be used
+                                  with clean.
     -ConstrainedWallClock         Run the constrained wall-clock tests with one CPU and serialized xUnit.
                                   unit runs only those tests. all runs unconstrained tests first, then the
                                   constrained tests. Default surface: entire KZDev.PrimeTime.UnitTests and
@@ -77,6 +81,9 @@ $script:LtConstrainedProjects = @(
     'KZDev.SystemClock.PrimeTime.UnitTests')
 $script:LtConstrainedDefaultTfm = 'net10.0'
 $script:LtWallClockDirectoryName = 'wall-clock'
+$script:LtContainerChownHelperPath = '/app/linuxtest-chown.sh'
+$script:LtCoverageCollectArgument = 'XPlat Code Coverage;Format=cobertura'
+$script:LtCoverageFileSuffix = '.cobertura.xml'
 # Directory names excluded by Source/.dockerignore (exact, case-sensitive segment match).
 $script:LtDockerIgnoredNames = @('bin', 'obj', 'TestResults', 'linux-tests-results', 'BenchmarkDotNet.Artifacts', '.vs', '.idea', '.vscode')
 
@@ -111,8 +118,12 @@ function Get-LtUsageLines {
         '  -TestFilter <expr>            Restrict unconstrained tests with a --filter expression. When',
         '                                -ConstrainedWallClock is set, a class name maps to -class and a',
         '                                VSTest-style expression uses serialized dotnet test.',
-        '  -Coverage                     Collect Cobertura coverage for unconstrained unit and all runs (default off).',
-        '                                Not implemented yet.',
+        '  -Coverage                     Collect Cobertura XML for unconstrained unit and for the unconstrained',
+        '                                surface of all (default off). May combine with -Tfm, -TestFilter, and',
+        '                                -ResultsDir on unconstrained runs. Cannot be used with constrained',
+        '                                wall-clock unit runs. On all -ConstrainedWallClock -Coverage, coverage',
+        '                                applies only to the unconstrained surface. Constrained runs stay',
+        '                                coverage-off. Cannot be used with clean.',
         '  -ConstrainedWallClock         Run the constrained wall-clock tests with one CPU and serialized xUnit.',
         '                                unit runs only those tests. all runs unconstrained tests first, then the',
         '                                constrained tests. Default surface: entire KZDev.PrimeTime.UnitTests and',
@@ -193,7 +204,7 @@ function ConvertFrom-LtArguments {
         ConstrainedWallClockSpelling = $null
         FirstCleanFilterSpelling  = $null
     }
-    $reservedKeys = @('Coverage')
+    $reservedKeys = @()
     $valueOptions = @{
         'resultsdir' = 'ResultsDir'
         'tfm'        = 'Tfm'
@@ -1248,6 +1259,156 @@ function Test-LtFilteredUnconstrainedEvidence {
     return $outcome
 }
 
+# Returns $true when this PowerShell process is running on Windows, where Docker Desktop presents bind-mounted
+# results to the Windows user and Unix ownership is not applied.
+function Test-LtWindowsHost {
+    return ($env:OS -eq 'Windows_NT')
+}
+
+# Returns $true when the file name ends with the Cobertura coverage suffix.
+function Test-LtCoverageFileName {
+    param([string]$Name)
+    return $Name.EndsWith($script:LtCoverageFileSuffix, [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+# Returns $true when the path is the wall-clock results folder or a file under it.
+function Test-LtPathUnderWallClockResults {
+    param([string]$ResultsPath, [string]$CandidatePath)
+
+    $wallClockRoot = [System.IO.Path]::GetFullPath((Join-Path $ResultsPath $script:LtWallClockDirectoryName))
+    $full = [System.IO.Path]::GetFullPath($CandidatePath)
+    if ($full.Equals($wallClockRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $true
+    }
+    $prefix = $wallClockRoot.TrimEnd([char]'\', [char]'/') + [System.IO.Path]::DirectorySeparatorChar
+    $altPrefix = $wallClockRoot.TrimEnd([char]'\', [char]'/') + [char]'/'
+    if ($full.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $true
+    }
+    return $full.StartsWith($altPrefix, [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+# Removes prior Cobertura artifacts so the coverage evidence check refers to this run. Leaves unit XML,
+# wall-clock/, and the results directory itself.
+function Remove-LtPriorCoverageArtifacts {
+    param([string]$ResultsPath)
+
+    if (-not [System.IO.Directory]::Exists($ResultsPath)) {
+        return
+    }
+    foreach ($file in [System.IO.Directory]::GetFiles($ResultsPath)) {
+        if (Test-LtCoverageFileName -Name ([System.IO.Path]::GetFileName($file))) {
+            [System.IO.File]::Delete($file)
+        }
+    }
+    foreach ($directory in [System.IO.Directory]::GetDirectories($ResultsPath)) {
+        $directoryName = [System.IO.Path]::GetFileName($directory)
+        if ($directoryName.Equals($script:LtWallClockDirectoryName, [System.StringComparison]::OrdinalIgnoreCase)) {
+            continue
+        }
+        $containsCoverage = $false
+        foreach ($nested in [System.IO.Directory]::GetFiles($directory, '*' + $script:LtCoverageFileSuffix,
+            [System.IO.SearchOption]::AllDirectories)) {
+            if (Test-LtCoverageFileName -Name ([System.IO.Path]::GetFileName($nested))) {
+                $containsCoverage = $true
+                break
+            }
+        }
+        if ($containsCoverage) {
+            [System.IO.Directory]::Delete($directory, $true)
+        }
+    }
+}
+
+# Returns Cobertura files under the results tree, excluding anything under wall-clock/.
+function Get-LtCoverageFiles {
+    param([string]$ResultsPath)
+
+    $found = New-Object System.Collections.Generic.List[string]
+    if (-not [System.IO.Directory]::Exists($ResultsPath)) {
+        return @()
+    }
+    foreach ($file in [System.IO.Directory]::GetFiles($ResultsPath, '*' + $script:LtCoverageFileSuffix,
+        [System.IO.SearchOption]::AllDirectories)) {
+        if (-not (Test-LtCoverageFileName -Name ([System.IO.Path]::GetFileName($file)))) {
+            continue
+        }
+        if (Test-LtPathUnderWallClockResults -ResultsPath $ResultsPath -CandidatePath $file) {
+            continue
+        }
+        $found.Add($file)
+    }
+    return $found.ToArray()
+}
+
+# Returns $true when a filtered unconstrained run executed at least one test.
+function Test-LtFilteredUnconstrainedExecutedTests {
+    param([string]$ResultsPath, [string]$Tfm)
+
+    $resultFiles = @(Get-LtResultFiles -ResultsPath $ResultsPath)
+    $tfmFiles = @($resultFiles | Where-Object {
+            Test-LtFileIdentifiesTfm -FileName ([System.IO.Path]::GetFileName($_)) -Tfm $Tfm
+        })
+    $filesToInspect = $tfmFiles
+    if ($filesToInspect.Count -eq 0) {
+        $filesToInspect = $resultFiles
+    }
+    foreach ($file in $filesToInspect) {
+        if (Test-LtResultFileShowsExecutedTests -Path $file) {
+            return $true
+        }
+    }
+    return $false
+}
+
+# Applies host-friendly ownership of the bind-mounted results tree. Windows hosts skip the chown helper.
+# Returns $true when ownership is usable (or skipped on Windows); otherwise $false.
+function Invoke-LtResultsOwnership {
+    param([string]$ResultsPath)
+
+    if (Test-LtWindowsHost) {
+        return $true
+    }
+    $uidText = ''
+    $gidText = ''
+    try {
+        $uidText = [string](& id -u)
+        $gidText = [string](& id -g)
+    }
+    catch {
+        return $false
+    }
+    $uidText = $uidText.Trim()
+    $gidText = $gidText.Trim()
+    if (($uidText -notmatch '^[0-9]+$') -or ($gidText -notmatch '^[0-9]+$')) {
+        return $false
+    }
+    $chownArguments = @(
+        'run', '--rm',
+        '--mount', ('type=bind,source=' + $ResultsPath + ',target=' + $script:LtContainerResultsPath),
+        '-e', ('LINUXTEST_HOST_UID=' + $uidText),
+        '-e', ('LINUXTEST_HOST_GID=' + $gidText),
+        $script:LtImageName, 'bash', $script:LtContainerChownHelperPath)
+    $exitCode = Invoke-LtDocker -Arguments $chownArguments
+    return ($exitCode -eq 0)
+}
+
+# Applies results ownership after a segment outcome is known. A passing segment becomes ERROR when ownership fails;
+# a failed or errored segment keeps its status and prints a warning.
+function Update-LtSegmentOwnership {
+    param([object]$Segment, [string]$ResultsPath)
+
+    if (Invoke-LtResultsOwnership -ResultsPath $ResultsPath) {
+        return
+    }
+    if ($Segment.Status -eq 'PASS') {
+        $Segment.Status = 'ERROR'
+        $Segment.Reason = 'could not set results ownership'
+        return
+    }
+    Write-LtOut 'linuxtest: warning: could not set results ownership'
+}
+
 # Runs unconstrained unit tests for one TFM. Returns Status (PASS, FAIL, or ERROR), Reason, ResultFiles, and ExitCode.
 function Invoke-LtUnconstrainedTfm {
     param(
@@ -1256,15 +1417,25 @@ function Invoke-LtUnconstrainedTfm {
         [string]$SourceRoot,
         [string]$TestFilter,
         [bool]$FilterSpecified,
-        [bool]$AppendFramework)
+        [bool]$AppendFramework,
+        [bool]$Coverage)
 
     if ($null -eq $TestFilter) {
         $TestFilter = ''
     }
     $segment = [pscustomobject]@{ Status = 'PASS'; Reason = ''; ResultFiles = 0; ExitCode = 0 }
     if ($FilterSpecified) {
-        Write-LtOut ('linuxtest: running unit tests in the container (Release, ' + $Tfm + ', filter: ' + $TestFilter +
-            ') ...')
+        if ($Coverage) {
+            Write-LtOut ('linuxtest: running unit tests in the container (Release, ' + $Tfm + ', filter: ' +
+                $TestFilter + ', coverage: Cobertura) ...')
+        }
+        else {
+            Write-LtOut ('linuxtest: running unit tests in the container (Release, ' + $Tfm + ', filter: ' +
+                $TestFilter + ') ...')
+        }
+    }
+    elseif ($Coverage) {
+        Write-LtOut ('linuxtest: running unit tests in the container (Release, ' + $Tfm + ', coverage: Cobertura) ...')
     }
     else {
         Write-LtOut ('linuxtest: running unit tests in the container (Release, ' + $Tfm + ') ...')
@@ -1287,21 +1458,27 @@ function Invoke-LtUnconstrainedTfm {
     if ($FilterSpecified) {
         $runArguments += @('--filter', $TestFilter)
     }
+    if ($Coverage) {
+        $runArguments += @('--collect', $script:LtCoverageCollectArgument)
+    }
     $exitCode = Invoke-LtDocker -Arguments $runArguments
     $segment.ExitCode = $exitCode
     if (($exitCode -ge 125) -and ($exitCode -le 127)) {
         $segment.Status = 'ERROR'
         $segment.Reason = 'container could not run the test command (docker run exit code ' + $exitCode + ')'
+        Update-LtSegmentOwnership -Segment $segment -ResultsPath $ResultsPath
         return $segment
     }
     if ($exitCode -ne 0) {
         if ($FilterSpecified) {
             $segment.Status = 'FAIL'
             $segment.Reason = 'tests failed (container exit code ' + $exitCode + ')'
+            Update-LtSegmentOwnership -Segment $segment -ResultsPath $ResultsPath
             return $segment
         }
         $segment.Status = 'FAIL'
         $segment.Reason = 'tests failed (container exit code ' + $exitCode + ')'
+        Update-LtSegmentOwnership -Segment $segment -ResultsPath $ResultsPath
         return $segment
     }
 
@@ -1314,9 +1491,26 @@ function Invoke-LtUnconstrainedTfm {
     if (-not $evidence.Ok) {
         $segment.Status = 'ERROR'
         $segment.Reason = $evidence.Reason
+        Update-LtSegmentOwnership -Segment $segment -ResultsPath $ResultsPath
         return $segment
     }
     $segment.ResultFiles = $evidence.ResultFiles
+    if ($Coverage) {
+        $requireCoverage = $true
+        if ($FilterSpecified -and -not (Test-LtFilteredUnconstrainedExecutedTests -ResultsPath $ResultsPath -Tfm $Tfm)) {
+            $requireCoverage = $false
+        }
+        if ($requireCoverage) {
+            $coverageFiles = @(Get-LtCoverageFiles -ResultsPath $ResultsPath)
+            if ($coverageFiles.Count -eq 0) {
+                $segment.Status = 'ERROR'
+                $segment.Reason = 'no coverage files were produced'
+                Update-LtSegmentOwnership -Segment $segment -ResultsPath $ResultsPath
+                return $segment
+            }
+        }
+    }
+    Update-LtSegmentOwnership -Segment $segment -ResultsPath $ResultsPath
     return $segment
 }
 
@@ -1334,7 +1528,8 @@ function Invoke-LtUnconstrainedSegments {
         [string]$NormalizedTfm,
         [string]$TestFilter,
         [bool]$FilterSpecified,
-        [bool]$AppendFramework)
+        [bool]$AppendFramework,
+        [bool]$Coverage)
 
     if ($null -eq $NormalizedTfm) {
         $NormalizedTfm = ''
@@ -1345,10 +1540,14 @@ function Invoke-LtUnconstrainedSegments {
     else {
         $tfms = @($NormalizedTfm)
     }
+    if ($Coverage) {
+        Remove-LtPriorCoverageArtifacts -ResultsPath $ResultsPath
+    }
     $outcomes = New-Object System.Collections.Generic.List[object]
     foreach ($tfm in $tfms) {
         $segment = Invoke-LtUnconstrainedTfm -ResultsPath $ResultsPath -Tfm $tfm -SourceRoot $SourceRoot `
-            -TestFilter $TestFilter -FilterSpecified $FilterSpecified -AppendFramework $AppendFramework
+            -TestFilter $TestFilter -FilterSpecified $FilterSpecified -AppendFramework $AppendFramework `
+            -Coverage $Coverage
         if ($segment.Status -eq 'PASS') {
             Write-LtOut ('linuxtest: ' + $tfm + ' - PASS (' + $segment.ResultFiles + ' result file(s))')
         }
@@ -1378,7 +1577,8 @@ function Invoke-LtUnconstrainedRun {
         [string]$Tfm,
         [bool]$TfmSpecified,
         [string]$TestFilter,
-        [bool]$FilterSpecified)
+        [bool]$FilterSpecified,
+        [bool]$Coverage)
 
     $prepared = Invoke-LtPrepare -Mode $Mode -SourceRoot $SourceRoot -ResultsDir $ResultsDir -Tfm $Tfm `
         -TfmSpecified $TfmSpecified
@@ -1391,7 +1591,7 @@ function Invoke-LtUnconstrainedRun {
 
     $run = Invoke-LtUnconstrainedSegments -ResultsPath $resultsPath -Derivation $prepared.Derivation `
         -SourceRoot $SourceRoot -NormalizedTfm $prepared.NormalizedTfm -TestFilter $TestFilter `
-        -FilterSpecified $FilterSpecified -AppendFramework $TfmSpecified
+        -FilterSpecified $FilterSpecified -AppendFramework $TfmSpecified -Coverage $Coverage
     $outcomes = $run.Outcomes
     $tfms = @($run.Tfms)
     $failed = @($outcomes | Where-Object { $_.Status -eq 'FAIL' })
@@ -1572,16 +1772,19 @@ function Invoke-LtConstrainedSegment {
     if (($exitCode -ge 125) -and ($exitCode -le 127)) {
         $segment.Status = 'ERROR'
         $segment.Reason = 'container could not run the test command (docker run exit code ' + $exitCode + ')'
+        Update-LtSegmentOwnership -Segment $segment -ResultsPath $ResultsPath
         return $segment
     }
     if ($exitCode -eq 2) {
         $segment.Status = 'ERROR'
         $segment.Reason = 'constrained wall-clock runner failed'
+        Update-LtSegmentOwnership -Segment $segment -ResultsPath $ResultsPath
         return $segment
     }
     if ($exitCode -ne 0) {
         $segment.Status = 'FAIL'
         $segment.Reason = 'tests failed (container exit code ' + $exitCode + ')'
+        Update-LtSegmentOwnership -Segment $segment -ResultsPath $ResultsPath
         return $segment
     }
 
@@ -1594,9 +1797,11 @@ function Invoke-LtConstrainedSegment {
     if (-not $evidence.Ok) {
         $segment.Status = 'ERROR'
         $segment.Reason = $evidence.Reason
+        Update-LtSegmentOwnership -Segment $segment -ResultsPath $ResultsPath
         return $segment
     }
     $segment.ResultFiles = $evidence.ResultFiles
+    Update-LtSegmentOwnership -Segment $segment -ResultsPath $ResultsPath
     return $segment
 }
 
@@ -1692,7 +1897,8 @@ function Invoke-LtAllConstrainedRun {
         [string]$Tfm,
         [bool]$TfmSpecified,
         [string]$TestFilter,
-        [bool]$FilterSpecified)
+        [bool]$FilterSpecified,
+        [bool]$Coverage)
 
     $prepared = Invoke-LtPrepare -Mode 'all' -SourceRoot $SourceRoot -ResultsDir $ResultsDir -Tfm $Tfm `
         -TfmSpecified $TfmSpecified
@@ -1704,7 +1910,7 @@ function Invoke-LtAllConstrainedRun {
     Write-LtOut 'linuxtest: net481 skipped (Windows-only).'
     $run = Invoke-LtUnconstrainedSegments -ResultsPath $resultsPath -Derivation $prepared.Derivation `
         -SourceRoot $SourceRoot -NormalizedTfm $prepared.NormalizedTfm -TestFilter $TestFilter `
-        -FilterSpecified $FilterSpecified -AppendFramework $TfmSpecified
+        -FilterSpecified $FilterSpecified -AppendFramework $TfmSpecified -Coverage $Coverage
     $outcomes = @($run.Outcomes)
     $unitCount = [int]$run.ResultCount
 
@@ -1884,6 +2090,30 @@ function Invoke-LtMain {
         return 2
     }
 
+    if (($parsed.Mode -eq 'clean') -and $parsed.Coverage) {
+        $spelling = $parsed.CoverageSpelling
+        if ([string]::IsNullOrEmpty($spelling)) {
+            $spelling = '-Coverage'
+        }
+        Write-LtErr ("linuxtest: error: option '" + $spelling + "' cannot be used with 'clean'.")
+        foreach ($line in (Get-LtUsageLines)) {
+            Write-LtErr $line
+        }
+        return 2
+    }
+    if (($parsed.Mode -eq 'unit') -and $parsed.ConstrainedWallClock -and $parsed.Coverage) {
+        $spelling = $parsed.CoverageSpelling
+        if ([string]::IsNullOrEmpty($spelling)) {
+            $spelling = '-Coverage'
+        }
+        Write-LtErr ("linuxtest: error: option '" + $spelling +
+            "' cannot be used with constrained wall-clock unit runs.")
+        foreach ($line in (Get-LtUsageLines)) {
+            Write-LtErr $line
+        }
+        return 2
+    }
+
     $sourceRoot = Get-LtSourceRoot
     if ($parsed.Mode -eq 'check') {
         return (Invoke-LtCheck -SourceRoot $sourceRoot -ResultsDir $parsed.ResultsDir)
@@ -1897,11 +2127,11 @@ function Invoke-LtMain {
             }
             return (Invoke-LtAllConstrainedRun -SourceRoot $sourceRoot -ResultsDir $parsed.ResultsDir `
                 -Tfm $parsed.Tfm -TfmSpecified $parsed.TfmSpecified -TestFilter $parsed.TestFilter `
-                -FilterSpecified $parsed.TestFilterSpecified)
+                -FilterSpecified $parsed.TestFilterSpecified -Coverage $parsed.Coverage)
         }
         return (Invoke-LtUnconstrainedRun -Mode $parsed.Mode -SourceRoot $sourceRoot -ResultsDir $parsed.ResultsDir `
             -Tfm $parsed.Tfm -TfmSpecified $parsed.TfmSpecified -TestFilter $parsed.TestFilter `
-            -FilterSpecified $parsed.TestFilterSpecified)
+            -FilterSpecified $parsed.TestFilterSpecified -Coverage $parsed.Coverage)
     }
     return (Invoke-LtClean -RemoveNugetVolume $parsed.RemoveNugetVolume)
 }
