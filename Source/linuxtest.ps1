@@ -10,8 +10,10 @@
     unit    Run the unconstrained Linux unit surface in the container (default): verify the setup, build the
             image, verify the SDK and runtimes inside it, run the five unit projects on every derived test
             target framework (net8.0 then net10.0 today), skip net481 visibly, and print a PASS or FAIL summary.
+            With -ConstrainedWallClock, run only the constrained wall-clock tests.
     all     Run the same unconstrained Linux unit surface as 'unit'. Does not run the constrained wall-clock
-            tests. Reports every selected TFM failure.
+            tests unless -ConstrainedWallClock is set; then it runs the unconstrained suite first, then the
+            constrained wall-clock tests. Reports every selected TFM failure and every constrained failure.
     check   Verify the setup without building or running tests: derive the SDK line and runtime channels from
             the target frameworks, verify Source/global.json is on that SDK line, verify Docker is reachable in
             Linux containers mode, and verify the results directory can be used.
@@ -26,7 +28,11 @@
     -Coverage                     Collect Cobertura coverage for unconstrained unit and all runs (default off).
                                   Not implemented yet.
     -ConstrainedWallClock         Run the constrained wall-clock tests with one CPU and serialized xUnit.
-                                  Not implemented yet.
+                                  unit runs only those tests. all runs unconstrained tests first, then the
+                                  constrained tests. Default surface: entire KZDev.PrimeTime.UnitTests and
+                                  entire KZDev.SystemClock.PrimeTime.UnitTests, Release, net10.0.
+                                  all without this option does not run the constrained tests. clean does not
+                                  accept this option.
     -RemoveNugetVolume            With 'clean', also remove the NuGet cache volume primetime-linux-nuget.
                                   Not implemented yet.
     -Help                         Show usage and exit 0.
@@ -59,6 +65,11 @@ $script:LtUnitProjects = @(
     'KZDev.SystemClock.PrimeTime.UnitTests',
     'KZDev.SystemClock.PrimeTime.Testing.UnitTests',
     'KZDev.PrimeTime.Tools.UnitTests')
+$script:LtConstrainedProjects = @(
+    'KZDev.PrimeTime.UnitTests',
+    'KZDev.SystemClock.PrimeTime.UnitTests')
+$script:LtConstrainedDefaultTfm = 'net10.0'
+$script:LtWallClockDirectoryName = 'wall-clock'
 # Directory names excluded by Source/.dockerignore (exact, case-sensitive segment match).
 $script:LtDockerIgnoredNames = @('bin', 'obj', 'TestResults', 'linux-tests-results', 'BenchmarkDotNet.Artifacts', '.vs', '.idea', '.vscode')
 
@@ -80,7 +91,9 @@ function Get-LtUsageLines {
         '',
         'Modes (default: unit):',
         '  unit     Run the unconstrained Linux unit surface in the container.',
+        '           With -ConstrainedWallClock, run only the constrained wall-clock tests.',
         '  all      Run the unconstrained Linux unit surface in the container.',
+        '           With -ConstrainedWallClock, run unconstrained tests first, then the constrained wall-clock tests.',
         '  check    Verify SDK/runtime derivation, global.json, Docker, and the results directory.',
         '  clean    Remove the Linux test image (primetime-linux-tests).',
         '',
@@ -92,7 +105,11 @@ function Get-LtUsageLines {
         '  -Coverage                     Collect Cobertura coverage for unconstrained unit and all runs (default off).',
         '                                Not implemented yet.',
         '  -ConstrainedWallClock         Run the constrained wall-clock tests with one CPU and serialized xUnit.',
-        '                                Not implemented yet.',
+        '                                unit runs only those tests. all runs unconstrained tests first, then the',
+        '                                constrained tests. Default surface: entire KZDev.PrimeTime.UnitTests and',
+        '                                entire KZDev.SystemClock.PrimeTime.UnitTests, Release, net10.0.',
+        '                                all without this option does not run the constrained tests. clean does not',
+        '                                accept this option.',
         '  -RemoveNugetVolume            With clean, also remove the NuGet cache volume primetime-linux-nuget.',
         '                                Not implemented yet.',
         '  -Help                         Show this help and exit 0.',
@@ -166,7 +183,7 @@ function ConvertFrom-LtArguments {
         CoverageSpelling          = $null
         ConstrainedWallClockSpelling = $null
     }
-    $reservedKeys = @('Tfm', 'TestFilter', 'Coverage', 'ConstrainedWallClock', 'RemoveNugetVolume')
+    $reservedKeys = @('Tfm', 'TestFilter', 'Coverage', 'RemoveNugetVolume')
     $valueOptions = @{
         'resultsdir' = 'ResultsDir'
         'tfm'        = 'Tfm'
@@ -997,12 +1014,15 @@ function Get-LtExecutionTestTfms {
 # Shared prepare sequence of the run modes: guard sequence, results directory creation, one image build, and one
 # in-image assertion. Prints the FAIL summary itself when a step fails. Returns Ok, ResultsPath, and Derivation.
 function Invoke-LtPrepare {
-    param([string]$Mode, [string]$SourceRoot, [string]$ResultsDir)
+    param([string]$Mode, [string]$SourceRoot, [string]$ResultsDir, [string]$FailPrefix)
 
+    if ($null -eq $FailPrefix) {
+        $FailPrefix = ''
+    }
     $outcome = [pscustomobject]@{ Ok = $false; ResultsPath = ''; Derivation = $null }
     $guard = Invoke-LtGuardSequence -Mode $Mode -SourceRoot $SourceRoot -ResultsDir $ResultsDir
     if (-not $guard.Ok) {
-        Write-LtFailSummary -Mode $Mode -Reason $guard.Reason -ResultsPath ''
+        Write-LtFailSummary -Mode $Mode -Reason ($FailPrefix + $guard.Reason) -ResultsPath ''
         return $outcome
     }
     $resultsPath = $guard.ResultsPath
@@ -1012,7 +1032,7 @@ function Invoke-LtPrepare {
     }
     catch {
         Write-LtErr ('linuxtest: error: ' + $_.Exception.Message)
-        Write-LtFailSummary -Mode $Mode -Reason 'could not create the results directory' -ResultsPath ''
+        Write-LtFailSummary -Mode $Mode -Reason ($FailPrefix + 'could not create the results directory') -ResultsPath ''
         return $outcome
     }
 
@@ -1021,8 +1041,8 @@ function Invoke-LtPrepare {
         @('-t', $script:LtImageName, '-f', (Join-Path $SourceRoot 'linuxtest.dockerfile'), $SourceRoot)
     $exitCode = Invoke-LtDocker -Arguments $buildArguments
     if ($exitCode -ne 0) {
-        Write-LtFailSummary -Mode $Mode -Reason ('image build failed (docker build exit code ' + $exitCode + ')') `
-            -ResultsPath $resultsPath
+        Write-LtFailSummary -Mode $Mode -Reason ($FailPrefix + 'image build failed (docker build exit code ' +
+            $exitCode + ')') -ResultsPath $resultsPath
         return $outcome
     }
 
@@ -1031,7 +1051,7 @@ function Invoke-LtPrepare {
         @($script:LtImageName, 'bash', '/app/linuxtest-assert.sh')
     $exitCode = Invoke-LtDocker -Arguments $assertArguments
     if ($exitCode -ne 0) {
-        Write-LtFailSummary -Mode $Mode -Reason 'image assertion failed' -ResultsPath $resultsPath
+        Write-LtFailSummary -Mode $Mode -Reason ($FailPrefix + 'image assertion failed') -ResultsPath $resultsPath
         return $outcome
     }
 
@@ -1180,22 +1200,14 @@ function Get-LtJoinedNames {
     return ((@($Names) | ForEach-Object { [string]$_ }) -join ', ')
 }
 
-# Unconstrained runner shared by unit and all. Attempts every selected Linux TFM and continues after a TFM failure.
-function Invoke-LtUnconstrainedRun {
-    param([string]$Mode, [string]$SourceRoot, [string]$ResultsDir)
+# Runs every selected unconstrained Linux TFM and continues after a TFM failure. Does not print the final summary.
+function Invoke-LtUnconstrainedSegments {
+    param([string]$ResultsPath, [object]$Derivation, [string]$SourceRoot)
 
-    $prepared = Invoke-LtPrepare -Mode $Mode -SourceRoot $SourceRoot -ResultsDir $ResultsDir
-    if (-not $prepared.Ok) {
-        return 2
-    }
-    $resultsPath = $prepared.ResultsPath
-    $tfms = @(Get-LtExecutionTestTfms -Derivation $prepared.Derivation)
-
-    Write-LtOut 'linuxtest: net481 skipped (Windows-only).'
-
+    $tfms = @(Get-LtExecutionTestTfms -Derivation $Derivation)
     $outcomes = New-Object System.Collections.Generic.List[object]
     foreach ($tfm in $tfms) {
-        $segment = Invoke-LtUnconstrainedTfm -ResultsPath $resultsPath -Tfm $tfm -SourceRoot $SourceRoot
+        $segment = Invoke-LtUnconstrainedTfm -ResultsPath $ResultsPath -Tfm $tfm -SourceRoot $SourceRoot
         if ($segment.Status -eq 'PASS') {
             Write-LtOut ('linuxtest: ' + $tfm + ' - PASS (' + $segment.ResultFiles + ' result file(s))')
         }
@@ -1209,11 +1221,33 @@ function Invoke-LtUnconstrainedRun {
                 ExitCode = [int]$segment.ExitCode
             })
     }
+    return [pscustomobject]@{
+        Outcomes    = $outcomes.ToArray()
+        Tfms        = $tfms
+        ResultCount = @(Get-LtResultFiles -ResultsPath $ResultsPath).Count
+    }
+}
 
+# Unconstrained runner shared by unit and all. Attempts every selected Linux TFM and continues after a TFM failure.
+function Invoke-LtUnconstrainedRun {
+    param([string]$Mode, [string]$SourceRoot, [string]$ResultsDir)
+
+    $prepared = Invoke-LtPrepare -Mode $Mode -SourceRoot $SourceRoot -ResultsDir $ResultsDir
+    if (-not $prepared.Ok) {
+        return 2
+    }
+    $resultsPath = $prepared.ResultsPath
+
+    Write-LtOut 'linuxtest: net481 skipped (Windows-only).'
+
+    $run = Invoke-LtUnconstrainedSegments -ResultsPath $resultsPath -Derivation $prepared.Derivation `
+        -SourceRoot $SourceRoot
+    $outcomes = $run.Outcomes
+    $tfms = @($run.Tfms)
     $failed = @($outcomes | Where-Object { $_.Status -eq 'FAIL' })
     $errored = @($outcomes | Where-Object { $_.Status -eq 'ERROR' })
     $passed = @($outcomes | Where-Object { $_.Status -eq 'PASS' })
-    $resultCount = @(Get-LtResultFiles -ResultsPath $resultsPath).Count
+    $resultCount = [int]$run.ResultCount
 
     if (($failed.Count -eq 0) -and ($errored.Count -eq 0)) {
         Write-LtOut ('linuxtest: PASS (' + $Mode + ') - results: ' + $resultsPath + ' (' + $resultCount +
@@ -1254,6 +1288,243 @@ function Invoke-LtUnconstrainedRun {
     }
     Write-LtFailSummary -Mode $Mode -Reason ('tests failed: ' +
         (Get-LtJoinedNames -Names @($failed | ForEach-Object { $_.Tfm }))) -ResultsPath $resultsPath
+    return 1
+}
+
+function Get-LtWallClockResultFiles {
+    param([string]$ResultsPath)
+
+    $wallClockPath = Join-Path $ResultsPath $script:LtWallClockDirectoryName
+    if (-not [System.IO.Directory]::Exists($wallClockPath)) {
+        return @()
+    }
+    return @([System.IO.Directory]::GetFiles($wallClockPath) | Where-Object {
+            ([System.IO.Path]::GetFileName($_)).EndsWith($script:LtResultFilePattern,
+                [System.StringComparison]::OrdinalIgnoreCase)
+        })
+}
+
+function Test-LtConstrainedProjectEvidence {
+    param([string]$ResultsPath, [string]$ProjectName, [string]$Tfm)
+
+    $expectedName = $ProjectName + '.' + $Tfm + $script:LtResultFilePattern
+    $expectedPath = Join-Path (Join-Path $ResultsPath $script:LtWallClockDirectoryName) $expectedName
+    if (-not [System.IO.File]::Exists($expectedPath)) {
+        return 'no test result files were produced'
+    }
+    $fileName = [System.IO.Path]::GetFileName($expectedPath)
+    if (-not ((Test-LtFileIdentifiesProject -FileName $fileName -ProjectName $ProjectName) -and
+            (Test-LtFileIdentifiesTfm -FileName $fileName -Tfm $Tfm))) {
+        return 'result files did not show executed tests'
+    }
+    if (-not (Test-LtResultFileShowsExecutedTests -Path $expectedPath)) {
+        return 'result files did not show executed tests'
+    }
+    return ''
+}
+
+function Test-LtConstrainedResultEvidence {
+    param([string]$ResultsPath, [string]$Tfm)
+
+    $outcome = [pscustomobject]@{ Ok = $false; Reason = ''; ResultFiles = 0 }
+    foreach ($project in $script:LtConstrainedProjects) {
+        $reason = Test-LtConstrainedProjectEvidence -ResultsPath $ResultsPath -ProjectName $project -Tfm $Tfm
+        if ($reason.Length -gt 0) {
+            $outcome.Reason = $reason
+            return $outcome
+        }
+    }
+    $outcome.Ok = $true
+    $outcome.ResultFiles = @(Get-LtWallClockResultFiles -ResultsPath $ResultsPath).Count
+    return $outcome
+}
+
+function Test-LtDerivedTestTfm {
+    param([object]$Derivation, [string]$Tfm)
+
+    foreach ($candidate in @($Derivation.TestTfms)) {
+        if ([string]$candidate -ieq $Tfm) {
+            return $true
+        }
+    }
+    return $false
+}
+
+# Runs the constrained wall-clock container after prepare. Returns Status, Reason, ResultFiles, and ExitCode.
+function Invoke-LtConstrainedSegment {
+    param([string]$ResultsPath, [object]$Derivation, [string]$Tfm)
+
+    $segment = [pscustomobject]@{ Status = 'PASS'; Reason = ''; ResultFiles = 0; ExitCode = 0 }
+    if (-not (Test-LtDerivedTestTfm -Derivation $Derivation -Tfm $Tfm)) {
+        $segment.Status = 'ERROR'
+        $segment.Reason = "constrained target framework '" + $Tfm + "' is not a derived test target framework"
+        return $segment
+    }
+
+    $wallClockPath = Join-Path $ResultsPath $script:LtWallClockDirectoryName
+    try {
+        [void][System.IO.Directory]::CreateDirectory($wallClockPath)
+    }
+    catch {
+        Write-LtErr ('linuxtest: error: ' + $_.Exception.Message)
+        $segment.Status = 'ERROR'
+        $segment.Reason = 'constrained wall-clock runner failed'
+        return $segment
+    }
+
+    Write-LtOut ('linuxtest: running constrained wall-clock tests in the container (Release, ' + $Tfm +
+        ', one CPU, serialized xUnit) ...')
+    $runArguments = @(
+        'run', '--rm',
+        '--cpus=1',
+        '-e', 'DOTNET_PROCESSOR_COUNT=1',
+        '--mount', ('type=volume,source=' + $script:LtNugetVolumeName + ',target=' + $script:LtNugetPackagesPath),
+        '-e', ('NUGET_PACKAGES=' + $script:LtNugetPackagesPath),
+        '--mount', ('type=bind,source=' + $ResultsPath + ',target=' + $script:LtContainerResultsPath),
+        '-e', ('LINUXTEST_WALLCLOCK_TFM=' + $Tfm),
+        $script:LtImageName,
+        'bash', '/app/linuxtest-wallclock.sh')
+    $exitCode = Invoke-LtDocker -Arguments $runArguments
+    $segment.ExitCode = $exitCode
+    if (($exitCode -ge 125) -and ($exitCode -le 127)) {
+        $segment.Status = 'ERROR'
+        $segment.Reason = 'container could not run the test command (docker run exit code ' + $exitCode + ')'
+        return $segment
+    }
+    if ($exitCode -eq 2) {
+        $segment.Status = 'ERROR'
+        $segment.Reason = 'constrained wall-clock runner failed'
+        return $segment
+    }
+    if ($exitCode -ne 0) {
+        $segment.Status = 'FAIL'
+        $segment.Reason = 'tests failed (container exit code ' + $exitCode + ')'
+        return $segment
+    }
+
+    $evidence = Test-LtConstrainedResultEvidence -ResultsPath $ResultsPath -Tfm $Tfm
+    if (-not $evidence.Ok) {
+        $segment.Status = 'ERROR'
+        $segment.Reason = $evidence.Reason
+        return $segment
+    }
+    $segment.ResultFiles = $evidence.ResultFiles
+    return $segment
+}
+
+function Write-LtConstrainedOutcome {
+    param([object]$Segment)
+
+    if ($Segment.Status -eq 'PASS') {
+        Write-LtOut ('linuxtest: wall-clock - PASS (' + $Segment.ResultFiles + ' result file(s))')
+        return
+    }
+    Write-LtOut ('linuxtest: wall-clock - ' + $Segment.Status + ' (' + $Segment.Reason + ')')
+}
+
+function Get-LtAllConstrainedFailureReason {
+    param([object[]]$Outcomes, [object]$Constrained)
+
+    $failed = @($Outcomes | Where-Object { $_.Status -eq 'FAIL' })
+    $errored = @($Outcomes | Where-Object { $_.Status -eq 'ERROR' })
+    $parts = New-Object System.Collections.Generic.List[string]
+
+    if (($errored.Count -gt 0) -or ($Constrained.Status -eq 'ERROR')) {
+        if ($errored.Count -gt 0) {
+            $parts.Add((Get-LtJoinedNames -Names @($errored | ForEach-Object { $_.Tfm })))
+        }
+        if ($Constrained.Status -eq 'ERROR') {
+            $parts.Add('wall-clock ERROR (' + $Constrained.Reason + ')')
+        }
+        if ($failed.Count -gt 0) {
+            $parts.Add('tests failed: ' + (Get-LtJoinedNames -Names @($failed | ForEach-Object { $_.Tfm })))
+        }
+        if ($Constrained.Status -eq 'FAIL') {
+            $parts.Add('wall-clock ' + $Constrained.Reason)
+        }
+        return ($parts -join '; ')
+    }
+
+    if (($failed.Count -gt 0) -and ($Constrained.Status -eq 'PASS')) {
+        return ('tests failed: ' + (Get-LtJoinedNames -Names @($failed | ForEach-Object { $_.Tfm })))
+    }
+    if (($failed.Count -eq 0) -and ($Constrained.Status -eq 'FAIL')) {
+        return ('wall-clock tests failed (container exit code ' + $Constrained.ExitCode + ')')
+    }
+    if (($failed.Count -gt 0) -and ($Constrained.Status -eq 'FAIL')) {
+        return ('tests failed: ' + (Get-LtJoinedNames -Names @($failed | ForEach-Object { $_.Tfm })) +
+            '; wall-clock ' + $Constrained.Reason)
+    }
+    return 'tests failed'
+}
+
+function Invoke-LtConstrainedUnitRun {
+    param([string]$SourceRoot, [string]$ResultsDir)
+
+    $prepared = Invoke-LtPrepare -Mode 'unit' -SourceRoot $SourceRoot -ResultsDir $ResultsDir `
+        -FailPrefix 'constrained wall-clock - '
+    if (-not $prepared.Ok) {
+        return 2
+    }
+    $resultsPath = $prepared.ResultsPath
+    Write-LtOut 'linuxtest: net481 skipped (Windows-only).'
+
+    $segment = Invoke-LtConstrainedSegment -ResultsPath $resultsPath -Derivation $prepared.Derivation `
+        -Tfm $script:LtConstrainedDefaultTfm
+    Write-LtConstrainedOutcome -Segment $segment
+    $resultCount = @(Get-LtWallClockResultFiles -ResultsPath $resultsPath).Count
+
+    if ($segment.Status -eq 'PASS') {
+        Write-LtOut ('linuxtest: PASS (unit) - constrained wall-clock - results: ' + $resultsPath + ' (' +
+            $resultCount + ' result file(s))')
+        return 0
+    }
+
+    Write-LtFailSummary -Mode 'unit' -Reason ('constrained wall-clock - ' + $segment.Reason) -ResultsPath $resultsPath
+    if ($segment.Status -eq 'ERROR') {
+        return 2
+    }
+    return 1
+}
+
+function Invoke-LtAllConstrainedRun {
+    param([string]$SourceRoot, [string]$ResultsDir)
+
+    $prepared = Invoke-LtPrepare -Mode 'all' -SourceRoot $SourceRoot -ResultsDir $ResultsDir
+    if (-not $prepared.Ok) {
+        return 2
+    }
+    $resultsPath = $prepared.ResultsPath
+
+    Write-LtOut 'linuxtest: net481 skipped (Windows-only).'
+    $run = Invoke-LtUnconstrainedSegments -ResultsPath $resultsPath -Derivation $prepared.Derivation `
+        -SourceRoot $SourceRoot
+    $outcomes = @($run.Outcomes)
+    $unitCount = [int]$run.ResultCount
+
+    Write-LtOut 'linuxtest: net481 skipped (Windows-only).'
+    $constrained = Invoke-LtConstrainedSegment -ResultsPath $resultsPath -Derivation $prepared.Derivation `
+        -Tfm $script:LtConstrainedDefaultTfm
+    Write-LtConstrainedOutcome -Segment $constrained
+    $wallClockCount = @(Get-LtWallClockResultFiles -ResultsPath $resultsPath).Count
+
+    $failed = @($outcomes | Where-Object { $_.Status -eq 'FAIL' })
+    $errored = @($outcomes | Where-Object { $_.Status -eq 'ERROR' })
+    $anyError = ($errored.Count -gt 0) -or ($constrained.Status -eq 'ERROR')
+    $anyFail = ($failed.Count -gt 0) -or ($constrained.Status -eq 'FAIL')
+
+    if ((-not $anyError) -and (-not $anyFail)) {
+        Write-LtOut ('linuxtest: PASS (all) - results: ' + $resultsPath + ' (unit: ' + $unitCount +
+            ' result file(s); wall-clock: ' + $wallClockCount + ' result file(s) in ' + $resultsPath +
+            '/wall-clock)')
+        return 0
+    }
+
+    $reason = Get-LtAllConstrainedFailureReason -Outcomes $outcomes -Constrained $constrained
+    Write-LtFailSummary -Mode 'all' -Reason $reason -ResultsPath $resultsPath
+    if ($anyError) {
+        return 2
+    }
     return 1
 }
 
@@ -1333,6 +1604,18 @@ function Invoke-LtMain {
         return 2
     }
 
+    if (($parsed.Mode -eq 'clean') -and $parsed.ConstrainedWallClock) {
+        $spelling = $parsed.ConstrainedWallClockSpelling
+        if ([string]::IsNullOrEmpty($spelling)) {
+            $spelling = '-ConstrainedWallClock'
+        }
+        Write-LtErr ("linuxtest: error: option '" + $spelling + "' cannot be used with 'clean'.")
+        foreach ($line in (Get-LtUsageLines)) {
+            Write-LtErr $line
+        }
+        return 2
+    }
+
     if ((($parsed.Mode -eq 'unit') -or ($parsed.Mode -eq 'all') -or ($parsed.Mode -eq 'clean')) -and
         ($null -ne $parsed.FirstReserved)) {
         Write-LtErr ("linuxtest: error: option '" + $parsed.FirstReserved +
@@ -1348,6 +1631,12 @@ function Invoke-LtMain {
         return (Invoke-LtCheck -SourceRoot $sourceRoot -ResultsDir $parsed.ResultsDir)
     }
     if (($parsed.Mode -eq 'unit') -or ($parsed.Mode -eq 'all')) {
+        if ($parsed.ConstrainedWallClock) {
+            if ($parsed.Mode -eq 'unit') {
+                return (Invoke-LtConstrainedUnitRun -SourceRoot $sourceRoot -ResultsDir $parsed.ResultsDir)
+            }
+            return (Invoke-LtAllConstrainedRun -SourceRoot $sourceRoot -ResultsDir $parsed.ResultsDir)
+        }
         return (Invoke-LtUnconstrainedRun -Mode $parsed.Mode -SourceRoot $sourceRoot -ResultsDir $parsed.ResultsDir)
     }
     return (Invoke-LtClean)

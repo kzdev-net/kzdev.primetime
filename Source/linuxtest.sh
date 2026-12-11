@@ -8,8 +8,10 @@
 #   unit    Run the unconstrained Linux unit surface in the container (default): verify the setup, build the image,
 #           verify the SDK and runtimes inside it, run the five unit projects on every derived test target framework
 #           (net8.0 then net10.0 today), skip net481 visibly, and print a PASS or FAIL summary.
-#   all     Run the same unconstrained Linux unit surface as 'unit'. Does not run the constrained wall-clock tests.
-#           Reports every selected TFM failure.
+#           With --constrained-wall-clock, run only the constrained wall-clock tests.
+#   all     Run the same unconstrained Linux unit surface as 'unit'. Does not run the constrained wall-clock tests
+#           unless --constrained-wall-clock is set; then it runs the unconstrained suite first, then the constrained
+#           wall-clock tests. Reports every selected TFM failure and every constrained failure.
 #   check   Verify the setup without building or running tests: derive the SDK line and runtime channels from the
 #           target frameworks, verify Source/global.json is on that SDK line, verify Docker is reachable in Linux
 #           containers mode, and verify the results directory can be used.
@@ -24,7 +26,11 @@
 #   --coverage                     Collect Cobertura coverage for unconstrained unit and all runs (default off).
 #                                  Not implemented yet.
 #   --constrained-wall-clock       Run the constrained wall-clock tests with one CPU and serialized xUnit.
-#                                  Not implemented yet.
+#                                  unit runs only those tests. all runs unconstrained tests first, then the
+#                                  constrained tests. Default surface: entire KZDev.PrimeTime.UnitTests and
+#                                  entire KZDev.SystemClock.PrimeTime.UnitTests, Release, net10.0.
+#                                  all without this option does not run the constrained tests. clean does not
+#                                  accept this option.
 #   --remove-nuget-volume          With 'clean', also remove the NuGet cache volume primetime-linux-nuget.
 #                                  Not implemented yet.
 #   -h, --help                     Show usage and exit 0.
@@ -50,6 +56,12 @@ LT_UNIT_PROJECTS=(
     'KZDev.SystemClock.PrimeTime.Testing.UnitTests'
     'KZDev.PrimeTime.Tools.UnitTests'
 )
+LT_CONSTRAINED_PROJECTS=(
+    'KZDev.PrimeTime.UnitTests'
+    'KZDev.SystemClock.PrimeTime.UnitTests'
+)
+LT_CONSTRAINED_DEFAULT_TFM='net10.0'
+LT_WALLCLOCK_DIRECTORY_NAME='wall-clock'
 LT_PROBLEMS=0
 LT_TMP_FILES=""
 
@@ -69,7 +81,9 @@ Usage: linuxtest.sh [unit|all|check|clean] [options]
 
 Modes (default: unit):
   unit     Run the unconstrained Linux unit surface in the container.
+           With --constrained-wall-clock, run only the constrained wall-clock tests.
   all      Run the unconstrained Linux unit surface in the container.
+           With --constrained-wall-clock, run unconstrained tests first, then the constrained wall-clock tests.
   check    Verify SDK/runtime derivation, global.json, Docker, and the results directory.
   clean    Remove the Linux test image (primetime-linux-tests).
 
@@ -81,7 +95,11 @@ Options:
   --coverage                     Collect Cobertura coverage for unconstrained unit and all runs (default off).
                                  Not implemented yet.
   --constrained-wall-clock       Run the constrained wall-clock tests with one CPU and serialized xUnit.
-                                 Not implemented yet.
+                                 unit runs only those tests. all runs unconstrained tests first, then the
+                                 constrained tests. Default surface: entire KZDev.PrimeTime.UnitTests and
+                                 entire KZDev.SystemClock.PrimeTime.UnitTests, Release, net10.0.
+                                 all without this option does not run the constrained tests. clean does not
+                                 accept this option.
   --remove-nuget-volume          With clean, also remove the NuGet cache volume primetime-linux-nuget.
                                  Not implemented yet.
   -h, --help                     Show this help and exit 0.
@@ -289,7 +307,6 @@ lt_parse_args() {
                 if [ -z "$LT_CONSTRAINED_WALL_CLOCK_SPELLING" ]; then
                     LT_CONSTRAINED_WALL_CLOCK_SPELLING="$arg"
                 fi
-                lt_note_reserved "$arg"
                 LT_CONSTRAINED_WALL_CLOCK=1
                 ;;
             --remove-nuget-volume)
@@ -310,7 +327,6 @@ lt_parse_args() {
                 if [ -z "$LT_CONSTRAINED_WALL_CLOCK_SPELLING" ]; then
                     LT_CONSTRAINED_WALL_CLOCK_SPELLING="${arg%%=*}"
                 fi
-                lt_note_reserved "${arg%%=*}"
                 lt_set_first_error "option '$arg' does not take a value"
                 ;;
             --remove-nuget-volume=*)
@@ -856,19 +872,19 @@ lt_guard_sequence() {
 # Returns 0 on success and sets LT_PREPARE_RESULTS_PATH; returns 1 on failure.
 LT_PREPARE_RESULTS_PATH=""
 lt_prepare() {
-    local mode="$1" source_root="$2" results_dir="$3" results_path rc line
+    local mode="$1" source_root="$2" results_dir="$3" fail_prefix="${4:-}" results_path rc line
     local -a build_args=() assert_args=()
     LT_PREPARE_RESULTS_PATH=""
 
     if ! lt_guard_sequence "$mode" "$source_root" "$results_dir"; then
-        lt_fail_summary "$mode" "$LT_GUARD_REASON" ""
+        lt_fail_summary "$mode" "${fail_prefix}${LT_GUARD_REASON}" ""
         return 1
     fi
     results_path="$LT_GUARD_RESULTS_PATH"
 
     if ! mkdir -p "$results_path"; then
         lt_err "linuxtest: error: cannot create '${results_path}'"
-        lt_fail_summary "$mode" "could not create the results directory" ""
+        lt_fail_summary "$mode" "${fail_prefix}could not create the results directory" ""
         return 1
     fi
 
@@ -879,7 +895,7 @@ lt_prepare() {
     docker build "${build_args[@]}" -t "$LT_IMAGE_NAME" -f "${source_root}/linuxtest.dockerfile" "$source_root"
     rc=$?
     if [ "$rc" -ne 0 ]; then
-        lt_fail_summary "$mode" "image build failed (docker build exit code ${rc})" "$results_path"
+        lt_fail_summary "$mode" "${fail_prefix}image build failed (docker build exit code ${rc})" "$results_path"
         return 1
     fi
 
@@ -890,7 +906,7 @@ lt_prepare() {
     docker run --rm "${assert_args[@]}" "$LT_IMAGE_NAME" bash /app/linuxtest-assert.sh
     rc=$?
     if [ "$rc" -ne 0 ]; then
-        lt_fail_summary "$mode" "image assertion failed" "$results_path"
+        lt_fail_summary "$mode" "${fail_prefix}image assertion failed" "$results_path"
         return 1
     fi
 
@@ -1065,48 +1081,80 @@ lt_join_names() {
     printf '%s' "$result"
 }
 
-# Unconstrained runner shared by unit and all. Attempts every selected Linux TFM and continues after a TFM failure.
-lt_run_unconstrained() {
-    local mode="$1" source_root="$2" results_dir="$3" results_path tfm
-    local failed_count=0 errored_count=0 passed_count=0 outcome_count=0
-    local failed_names="" errored_names="" result_count=0 file reason
-    local -a failed_tfms=() errored_tfms=() execution_tfms=()
+LT_UC_FAILED_COUNT=0
+LT_UC_ERRORED_COUNT=0
+LT_UC_PASSED_COUNT=0
+LT_UC_OUTCOME_COUNT=0
+LT_UC_FAILED_NAMES=""
+LT_UC_RESULT_COUNT=0
+LT_UC_FAILED_TFMS=()
+LT_UC_ERRORED_TFMS=()
 
-    if ! lt_prepare "$mode" "$source_root" "$results_dir"; then
-        return 2
-    fi
-    results_path="$LT_PREPARE_RESULTS_PATH"
+# Runs every selected unconstrained Linux TFM and continues after a TFM failure. Does not print the final summary.
+lt_run_unconstrained_segments() {
+    local results_path="$1" source_root="$2" tfm file
+    local -a execution_tfms=()
+    LT_UC_FAILED_COUNT=0
+    LT_UC_ERRORED_COUNT=0
+    LT_UC_PASSED_COUNT=0
+    LT_UC_OUTCOME_COUNT=0
+    LT_UC_FAILED_NAMES=""
+    LT_UC_RESULT_COUNT=0
+    LT_UC_FAILED_TFMS=()
+    LT_UC_ERRORED_TFMS=()
 
     while IFS= read -r tfm; do
         [ -z "$tfm" ] && continue
         execution_tfms+=("$tfm")
     done < <(printf '%s\n' "$LT_DV_TEST_TFMS" | sed 's/^net//' | lt_versions_asc | sed 's/^/net/')
 
-    lt_out "linuxtest: net481 skipped (Windows-only)."
-
     for tfm in "${execution_tfms[@]}"; do
         lt_unconstrained_tfm "$results_path" "$tfm" "$source_root"
-        outcome_count=$((outcome_count + 1))
+        LT_UC_OUTCOME_COUNT=$((LT_UC_OUTCOME_COUNT + 1))
         if [ "$LT_SEG_STATUS" = "PASS" ]; then
             lt_out "linuxtest: ${tfm} - PASS (${LT_SEG_FILES} result file(s))"
-            passed_count=$((passed_count + 1))
+            LT_UC_PASSED_COUNT=$((LT_UC_PASSED_COUNT + 1))
         else
             lt_out "linuxtest: ${tfm} - ${LT_SEG_STATUS} (${LT_SEG_REASON})"
             if [ "$LT_SEG_STATUS" = "FAIL" ]; then
-                failed_count=$((failed_count + 1))
-                failed_tfms+=("$tfm")
-                failed_names="$LT_SEG_REASON"
+                LT_UC_FAILED_COUNT=$((LT_UC_FAILED_COUNT + 1))
+                LT_UC_FAILED_TFMS+=("$tfm")
+                LT_UC_FAILED_NAMES="$LT_SEG_REASON"
             else
-                errored_count=$((errored_count + 1))
-                errored_tfms+=("$tfm")
+                LT_UC_ERRORED_COUNT=$((LT_UC_ERRORED_COUNT + 1))
+                LT_UC_ERRORED_TFMS+=("$tfm")
             fi
         fi
     done
 
     while IFS= read -r file; do
         [ -z "$file" ] && continue
-        result_count=$((result_count + 1))
+        LT_UC_RESULT_COUNT=$((LT_UC_RESULT_COUNT + 1))
     done < <(lt_result_files "$results_path")
+}
+
+# Unconstrained runner shared by unit and all. Attempts every selected Linux TFM and continues after a TFM failure.
+lt_run_unconstrained() {
+    local mode="$1" source_root="$2" results_dir="$3" results_path
+    local failed_count=0 errored_count=0 passed_count=0 outcome_count=0
+    local failed_names="" result_count=0 reason
+    local -a failed_tfms=() errored_tfms=()
+
+    if ! lt_prepare "$mode" "$source_root" "$results_dir"; then
+        return 2
+    fi
+    results_path="$LT_PREPARE_RESULTS_PATH"
+
+    lt_out "linuxtest: net481 skipped (Windows-only)."
+    lt_run_unconstrained_segments "$results_path" "$source_root"
+    failed_count="$LT_UC_FAILED_COUNT"
+    errored_count="$LT_UC_ERRORED_COUNT"
+    passed_count="$LT_UC_PASSED_COUNT"
+    outcome_count="$LT_UC_OUTCOME_COUNT"
+    failed_names="$LT_UC_FAILED_NAMES"
+    result_count="$LT_UC_RESULT_COUNT"
+    failed_tfms=("${LT_UC_FAILED_TFMS[@]}")
+    errored_tfms=("${LT_UC_ERRORED_TFMS[@]}")
 
     if [ "$failed_count" -eq 0 ] && [ "$errored_count" -eq 0 ]; then
         lt_out "linuxtest: PASS (${mode}) - results: ${results_path} (${result_count} result file(s))"
@@ -1131,6 +1179,229 @@ lt_run_unconstrained() {
         return 1
     fi
     lt_fail_summary "$mode" "tests failed: $(lt_join_names ', ' "${failed_tfms[@]}")" "$results_path"
+    return 1
+}
+
+lt_wallclock_result_files() {
+    local results_path="$1" wallclock_path file
+    wallclock_path="${results_path}/${LT_WALLCLOCK_DIRECTORY_NAME}"
+    if [ ! -d "$wallclock_path" ]; then
+        return 0
+    fi
+    while IFS= read -r file; do
+        [ -z "$file" ] && continue
+        if lt_is_result_file "$file"; then
+            printf '%s\n' "$file"
+        fi
+    done < <(find "$wallclock_path" -maxdepth 1 -type f -print)
+}
+
+lt_count_wallclock_result_files() {
+    local results_path="$1" file count=0
+    while IFS= read -r file; do
+        [ -z "$file" ] && continue
+        count=$((count + 1))
+    done < <(lt_wallclock_result_files "$results_path")
+    printf '%s' "$count"
+}
+
+lt_constrained_project_evidence() {
+    local results_path="$1" project="$2" tfm="$3" expected_name expected_path
+    expected_name="${project}.${tfm}.results.xml"
+    expected_path="${results_path}/${LT_WALLCLOCK_DIRECTORY_NAME}/${expected_name}"
+    if [ ! -f "$expected_path" ]; then
+        LT_EVIDENCE_REASON="no test result files were produced"
+        return 1
+    fi
+    if ! lt_file_identifies "$expected_path" "$project" || ! lt_file_identifies_tfm "$expected_path" "$tfm"; then
+        LT_EVIDENCE_REASON="result files did not show executed tests"
+        return 1
+    fi
+    if ! lt_result_file_shows_executed_tests "$expected_path"; then
+        LT_EVIDENCE_REASON="result files did not show executed tests"
+        return 1
+    fi
+    return 0
+}
+
+lt_constrained_result_evidence() {
+    local results_path="$1" tfm="$2" project
+    LT_EVIDENCE_REASON=""
+    LT_EVIDENCE_FILES=0
+    for project in "${LT_CONSTRAINED_PROJECTS[@]}"; do
+        if ! lt_constrained_project_evidence "$results_path" "$project" "$tfm"; then
+            return 1
+        fi
+    done
+    LT_EVIDENCE_FILES="$(lt_count_wallclock_result_files "$results_path")"
+    return 0
+}
+
+lt_is_derived_test_tfm() {
+    local tfm="$1" candidate
+    while IFS= read -r candidate; do
+        [ -z "$candidate" ] && continue
+        if [ "$(lt_lower "$candidate")" = "$(lt_lower "$tfm")" ]; then
+            return 0
+        fi
+    done <<< "$LT_DV_TEST_TFMS"
+    return 1
+}
+
+LT_WC_STATUS=""
+LT_WC_REASON=""
+LT_WC_FILES=0
+LT_WC_EXIT=0
+
+lt_run_constrained_segment() {
+    local results_path="$1" tfm="$2" rc wallclock_path
+    LT_WC_STATUS="PASS"
+    LT_WC_REASON=""
+    LT_WC_FILES=0
+    LT_WC_EXIT=0
+
+    if ! lt_is_derived_test_tfm "$tfm"; then
+        LT_WC_STATUS="ERROR"
+        LT_WC_REASON="constrained target framework '${tfm}' is not a derived test target framework"
+        return 0
+    fi
+
+    wallclock_path="${results_path}/${LT_WALLCLOCK_DIRECTORY_NAME}"
+    if ! mkdir -p "$wallclock_path"; then
+        lt_err "linuxtest: error: cannot create '${wallclock_path}'"
+        LT_WC_STATUS="ERROR"
+        LT_WC_REASON="constrained wall-clock runner failed"
+        return 0
+    fi
+
+    lt_out "linuxtest: running constrained wall-clock tests in the container (Release, ${tfm}, one CPU, serialized xUnit) ..."
+    docker run --rm \
+        --cpus=1 \
+        -e "DOTNET_PROCESSOR_COUNT=1" \
+        --mount "type=volume,source=${LT_NUGET_VOLUME_NAME},target=${LT_NUGET_PACKAGES_PATH}" \
+        -e "NUGET_PACKAGES=${LT_NUGET_PACKAGES_PATH}" \
+        --mount "type=bind,source=${results_path},target=${LT_CONTAINER_RESULTS_PATH}" \
+        -e "LINUXTEST_WALLCLOCK_TFM=${tfm}" \
+        "$LT_IMAGE_NAME" \
+        bash /app/linuxtest-wallclock.sh
+    rc=$?
+    LT_WC_EXIT="$rc"
+    if [ "$rc" -ge 125 ] && [ "$rc" -le 127 ]; then
+        LT_WC_STATUS="ERROR"
+        LT_WC_REASON="container could not run the test command (docker run exit code ${rc})"
+        return 0
+    fi
+    if [ "$rc" -eq 2 ]; then
+        LT_WC_STATUS="ERROR"
+        LT_WC_REASON="constrained wall-clock runner failed"
+        return 0
+    fi
+    if [ "$rc" -ne 0 ]; then
+        LT_WC_STATUS="FAIL"
+        LT_WC_REASON="tests failed (container exit code ${rc})"
+        return 0
+    fi
+    if ! lt_constrained_result_evidence "$results_path" "$tfm"; then
+        LT_WC_STATUS="ERROR"
+        LT_WC_REASON="$LT_EVIDENCE_REASON"
+        return 0
+    fi
+    LT_WC_FILES="$LT_EVIDENCE_FILES"
+}
+
+lt_print_constrained_outcome() {
+    if [ "$LT_WC_STATUS" = "PASS" ]; then
+        lt_out "linuxtest: wall-clock - PASS (${LT_WC_FILES} result file(s))"
+        return 0
+    fi
+    lt_out "linuxtest: wall-clock - ${LT_WC_STATUS} (${LT_WC_REASON})"
+}
+
+lt_all_constrained_failure_reason() {
+    local parts="" failed_names="" errored_names=""
+    if [ "$LT_UC_ERRORED_COUNT" -gt 0 ] || [ "$LT_WC_STATUS" = "ERROR" ]; then
+        if [ "$LT_UC_ERRORED_COUNT" -gt 0 ]; then
+            errored_names="$(lt_join_names ', ' "${LT_UC_ERRORED_TFMS[@]}")"
+            parts="$errored_names"
+        fi
+        if [ "$LT_WC_STATUS" = "ERROR" ]; then
+            if [ -n "$parts" ]; then
+                parts="${parts}; wall-clock ERROR (${LT_WC_REASON})"
+            else
+                parts="wall-clock ERROR (${LT_WC_REASON})"
+            fi
+        fi
+        if [ "$LT_UC_FAILED_COUNT" -gt 0 ]; then
+            failed_names="$(lt_join_names ', ' "${LT_UC_FAILED_TFMS[@]}")"
+            parts="${parts}; tests failed: ${failed_names}"
+        fi
+        if [ "$LT_WC_STATUS" = "FAIL" ]; then
+            parts="${parts}; wall-clock ${LT_WC_REASON}"
+        fi
+        printf '%s' "$parts"
+        return 0
+    fi
+    if [ "$LT_UC_FAILED_COUNT" -gt 0 ] && [ "$LT_WC_STATUS" = "PASS" ]; then
+        printf '%s' "tests failed: $(lt_join_names ', ' "${LT_UC_FAILED_TFMS[@]}")"
+        return 0
+    fi
+    if [ "$LT_UC_FAILED_COUNT" -eq 0 ] && [ "$LT_WC_STATUS" = "FAIL" ]; then
+        printf '%s' "wall-clock tests failed (container exit code ${LT_WC_EXIT})"
+        return 0
+    fi
+    if [ "$LT_UC_FAILED_COUNT" -gt 0 ] && [ "$LT_WC_STATUS" = "FAIL" ]; then
+        printf '%s' "tests failed: $(lt_join_names ', ' "${LT_UC_FAILED_TFMS[@]}"); wall-clock ${LT_WC_REASON}"
+        return 0
+    fi
+    printf '%s' "tests failed"
+}
+
+lt_run_constrained_unit() {
+    local source_root="$1" results_dir="$2" results_path result_count
+    if ! lt_prepare unit "$source_root" "$results_dir" "constrained wall-clock - "; then
+        return 2
+    fi
+    results_path="$LT_PREPARE_RESULTS_PATH"
+    lt_out "linuxtest: net481 skipped (Windows-only)."
+    lt_run_constrained_segment "$results_path" "$LT_CONSTRAINED_DEFAULT_TFM"
+    lt_print_constrained_outcome
+    result_count="$(lt_count_wallclock_result_files "$results_path")"
+    if [ "$LT_WC_STATUS" = "PASS" ]; then
+        lt_out "linuxtest: PASS (unit) - constrained wall-clock - results: ${results_path} (${result_count} result file(s))"
+        return 0
+    fi
+    lt_fail_summary unit "constrained wall-clock - ${LT_WC_REASON}" "$results_path"
+    if [ "$LT_WC_STATUS" = "ERROR" ]; then
+        return 2
+    fi
+    return 1
+}
+
+lt_run_all_constrained() {
+    local source_root="$1" results_dir="$2" results_path unit_count wallclock_count reason
+    if ! lt_prepare all "$source_root" "$results_dir"; then
+        return 2
+    fi
+    results_path="$LT_PREPARE_RESULTS_PATH"
+    lt_out "linuxtest: net481 skipped (Windows-only)."
+    lt_run_unconstrained_segments "$results_path" "$source_root"
+    unit_count="$LT_UC_RESULT_COUNT"
+    lt_out "linuxtest: net481 skipped (Windows-only)."
+    lt_run_constrained_segment "$results_path" "$LT_CONSTRAINED_DEFAULT_TFM"
+    lt_print_constrained_outcome
+    wallclock_count="$(lt_count_wallclock_result_files "$results_path")"
+
+    if [ "$LT_UC_ERRORED_COUNT" -eq 0 ] && [ "$LT_WC_STATUS" != "ERROR" ] &&
+        [ "$LT_UC_FAILED_COUNT" -eq 0 ] && [ "$LT_WC_STATUS" != "FAIL" ]; then
+        lt_out "linuxtest: PASS (all) - results: ${results_path} (unit: ${unit_count} result file(s); wall-clock: ${wallclock_count} result file(s) in ${results_path}/wall-clock)"
+        return 0
+    fi
+
+    reason="$(lt_all_constrained_failure_reason)"
+    lt_fail_summary all "$reason" "$results_path"
+    if [ "$LT_UC_ERRORED_COUNT" -gt 0 ] || [ "$LT_WC_STATUS" = "ERROR" ]; then
+        return 2
+    fi
     return 1
 }
 
@@ -1202,6 +1473,16 @@ lt_main() {
         return 2
     fi
 
+    if [ "$LT_MODE" = "clean" ] && [ "$LT_CONSTRAINED_WALL_CLOCK" -eq 1 ]; then
+        local spelling="$LT_CONSTRAINED_WALL_CLOCK_SPELLING"
+        if [ -z "$spelling" ]; then
+            spelling="--constrained-wall-clock"
+        fi
+        lt_err "linuxtest: error: option '${spelling}' cannot be used with 'clean'."
+        lt_usage_lines >&2
+        return 2
+    fi
+
     if { [ "$LT_MODE" = "unit" ] || [ "$LT_MODE" = "all" ] || [ "$LT_MODE" = "clean" ]; } && [ -n "$LT_FIRST_RESERVED" ]; then
         lt_err "linuxtest: error: option '${LT_FIRST_RESERVED}' is not implemented yet and cannot be used with '${LT_MODE}'."
         lt_usage_lines >&2
@@ -1214,6 +1495,14 @@ lt_main() {
             return $?
             ;;
         unit | all)
+            if [ "$LT_CONSTRAINED_WALL_CLOCK" -eq 1 ]; then
+                if [ "$LT_MODE" = "unit" ]; then
+                    lt_run_constrained_unit "$(lt_source_root)" "$LT_RESULTS_DIR"
+                    return $?
+                fi
+                lt_run_all_constrained "$(lt_source_root)" "$LT_RESULTS_DIR"
+                return $?
+            fi
             lt_run_unconstrained "$LT_MODE" "$(lt_source_root)" "$LT_RESULTS_DIR"
             return $?
             ;;
