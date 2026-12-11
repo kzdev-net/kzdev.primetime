@@ -51,6 +51,8 @@ Each package exposes **`AddPrimeClock`** on **`IServiceCollection`**:
 
 **Hosted docs :** [kzdev-net.github.io/kzdev.primetime](https://kzdev-net.github.io/kzdev.primetime/)
 
+Linux container tests are documented in [Source/Tst/README.md](Source/Tst/README.md) (Linux Docker-based test run).
+
 ## Support, lifecycle, security, and contributing
 
 - **Support and lifecycle policy:** [SUPPORT.md](SUPPORT.md) (best-effort support, no SLA, versioning expectations).

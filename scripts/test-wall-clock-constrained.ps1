@@ -12,9 +12,9 @@
 # After a build, skip rebuild:
 #   .\scripts\test-wall-clock-constrained.ps1 -NoBuild -Configuration Release -Framework net10.0
 #
-# Linux CI-like constraint (Docker single CPU):
-#   docker run --rm --cpus=1 -v "${PWD}:/src" -w /src mcr.microsoft.com/dotnet/sdk:10.0 `
-#     pwsh scripts/test-wall-clock-constrained.ps1 -Configuration Release -Framework net10.0
+# Linux CI-like constraint (container entry point, from Source/):
+#   .\linuxtest.ps1 unit -ConstrainedWallClock
+#   ./linuxtest.sh unit --constrained-wall-clock
 
 [CmdletBinding()]
 param(
