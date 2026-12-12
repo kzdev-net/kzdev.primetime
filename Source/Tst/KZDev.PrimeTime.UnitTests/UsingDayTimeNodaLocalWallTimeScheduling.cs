@@ -62,6 +62,29 @@ public class UsingDayTimeNodaLocalWallTimeScheduling : UnitTestBase
         new(localTime.Hour, localTime.Minute, localTime.Second, localTime.Millisecond);
 
     /// <summary>
+    ///   Builds the BCL-aligned Eastern spring-gap <see cref="SkippedTimeBehavior.RunBefore"/> fire instant:
+    ///   last valid local wall tick before the gap (01:59:59.9999999 at −5) as an <see cref="Instant"/>.
+    /// </summary>
+    /// <returns>
+    ///   Expected tick-aligned Instant <c>2025-03-09T06:59:59.9999999Z</c> for the synthetic Eastern fixture.
+    /// </returns>
+    private static Instant ExpectedEasternSpringGapRunBeforeInstant ()
+    {
+        DateTime lastValidLocalWall = new DateTime(2025, 3, 9, 2, 0, 0, DateTimeKind.Unspecified).AddTicks(-1);
+        DateTimeOffset expected = new(lastValidLocalWall, TimeSpan.FromHours(-5));
+        return Instant.FromDateTimeOffset(expected);
+    }
+
+    /// <summary>
+    ///   Truncates a Noda <see cref="Instant"/> to BCL tick resolution the same way Noda
+    ///   <c>PrimeTestClock</c> virtual day-time scheduling does via <see cref="Instant.ToDateTimeUtc"/>.
+    /// </summary>
+    /// <param name="instant">The high-resolution instant.</param>
+    /// <returns>The Instant reconstructed from the truncated UTC <see cref="DateTime"/>.</returns>
+    private static Instant TruncateToBclTick (Instant instant) =>
+        Instant.FromDateTimeUtc(instant.ToDateTimeUtc());
+
+    /// <summary>
     ///   Verifies Noda delay computation matches the BCL helper for a spring-gap target with
     ///   <see cref="SkippedTimeBehavior.Skip"/>.
     /// </summary>
@@ -116,6 +139,216 @@ public class UsingDayTimeNodaLocalWallTimeScheduling : UnitTestBase
         Duration noda = DayTimeNodaLocalWallTimeScheduling.GetDelayUntilNextLocalDayTime(now, zone, target,
             SkippedTimeBehavior.RunBefore, DuplicateTimeBehavior.RunLast);
         noda.ToTimeSpan().Should().Be(bcl);
+    }
+
+    /// <summary>
+    ///   Verifies spring-gap <see cref="SkippedTimeBehavior.Skip"/> Instant resolution parity with the BCL helper
+    ///   (both unresolved for the gap calendar day).
+    /// </summary>
+    /// <remarks>
+    ///   Instant/tick equality companion to the existing <c>ToTimeSpan()</c> oracle. Covers the RunBefore
+    ///   spring-forward hang / VZ-148 helper contract (Skip cell must stay green).
+    /// </remarks>
+    [Fact]
+    public void TryGetLocalDayTimeFireInstantForDate_SpringGap_Skip_InstantParityWithBclOracle ()
+    {
+        TimeZoneInfo tz = CreateUsEasternStyleZone();
+        DateTimeZone zone = BclDateTimeZone.FromTimeZoneInfo(tz);
+        LocalDate date = new(2025, 3, 9);
+        LocalTime target = new(2, 30, 0);
+        DateOnly calendarDate = new(date.Year, date.Month, date.Day);
+        TimeOnly targetBcl = LocalTimeToTimeOnly(target);
+
+        bool bclResolved = DayTimeBclLocalWallTimeScheduling.TryGetLocalDayTimeFireInstantForDate(calendarDate,
+            targetBcl, tz, SkippedTimeBehavior.Skip, DuplicateTimeBehavior.RunLast, out DateTimeOffset bclFire);
+        bool nodaResolved = DayTimeNodaLocalWallTimeScheduling.TryGetLocalDayTimeFireInstantForDate(date, target, zone,
+            SkippedTimeBehavior.Skip, DuplicateTimeBehavior.RunLast, out Instant nodaFire);
+
+        nodaResolved.Should().Be(bclResolved);
+        nodaResolved.Should().BeFalse();
+        nodaFire.Should().Be(default);
+        bclFire.Should().Be(default);
+    }
+
+    /// <summary>
+    ///   Verifies spring-gap <see cref="SkippedTimeBehavior.RunAfter"/> fire Instant equals the BCL helper Instant
+    ///   (not truncated via <see cref="Duration.ToTimeSpan"/>).
+    /// </summary>
+    /// <remarks>
+    ///   Instant/tick equality companion to the existing <c>ToTimeSpan()</c> oracle. Covers the RunBefore
+    ///   spring-forward hang / VZ-148 helper contract (RunAfter cell must stay green).
+    /// </remarks>
+    [Fact]
+    public void TryGetLocalDayTimeFireInstantForDate_SpringGap_RunAfter_InstantEqualsBclOracle ()
+    {
+        TimeZoneInfo tz = CreateUsEasternStyleZone();
+        DateTimeZone zone = BclDateTimeZone.FromTimeZoneInfo(tz);
+        LocalDate date = new(2025, 3, 9);
+        LocalTime target = new(2, 30, 0);
+        DateOnly calendarDate = new(date.Year, date.Month, date.Day);
+        TimeOnly targetBcl = LocalTimeToTimeOnly(target);
+
+        DayTimeBclLocalWallTimeScheduling.TryGetLocalDayTimeFireInstantForDate(calendarDate, targetBcl, tz,
+            SkippedTimeBehavior.RunAfter, DuplicateTimeBehavior.RunLast, out DateTimeOffset bclFire)
+            .Should().BeTrue();
+        DayTimeNodaLocalWallTimeScheduling.TryGetLocalDayTimeFireInstantForDate(date, target, zone,
+            SkippedTimeBehavior.RunAfter, DuplicateTimeBehavior.RunLast, out Instant nodaFire)
+            .Should().BeTrue();
+
+        nodaFire.Should().Be(Instant.FromDateTimeOffset(bclFire));
+    }
+
+    /// <summary>
+    ///   Verifies spring-gap <see cref="SkippedTimeBehavior.RunBefore"/> fire Instant equals the BCL helper Instant
+    ///   at tick resolution (Eastern last valid pre-gap tick).
+    /// </summary>
+    /// <remarks>
+    ///   Added for the RunBefore spring-forward hang / VZ-148. Existing <c>ToTimeSpan()</c> oracles hide the
+    ///   99 ns Noda <see cref="Duration.Epsilon"/> drift; Instant equality must fail on unfixed code and pass after
+    ///   Phase 4 tick-aligns RunBefore to one BCL tick before gap start.
+    /// </remarks>
+    [Fact]
+    public void TryGetLocalDayTimeFireInstantForDate_SpringGap_RunBefore_InstantEqualsBclOracle ()
+    {
+        TimeZoneInfo tz = CreateUsEasternStyleZone();
+        DateTimeZone zone = BclDateTimeZone.FromTimeZoneInfo(tz);
+        LocalDate date = new(2025, 3, 9);
+        LocalTime target = new(2, 30, 0);
+        DateOnly calendarDate = new(date.Year, date.Month, date.Day);
+        TimeOnly targetBcl = LocalTimeToTimeOnly(target);
+        Instant expected = ExpectedEasternSpringGapRunBeforeInstant();
+
+        DayTimeBclLocalWallTimeScheduling.TryGetLocalDayTimeFireInstantForDate(calendarDate, targetBcl, tz,
+            SkippedTimeBehavior.RunBefore, DuplicateTimeBehavior.RunLast, out DateTimeOffset bclFire)
+            .Should().BeTrue();
+        DayTimeNodaLocalWallTimeScheduling.TryGetLocalDayTimeFireInstantForDate(date, target, zone,
+            SkippedTimeBehavior.RunBefore, DuplicateTimeBehavior.RunLast, out Instant nodaFire)
+            .Should().BeTrue();
+
+        Instant bclInstant = Instant.FromDateTimeOffset(bclFire);
+        bclInstant.Should().Be(expected);
+        // Default Instant display can hide sub-second drift; because-clause surfaces Epsilon vs one-tick (VZ-148).
+        nodaFire.Should().Be(bclInstant,
+            "noda-bcl delta ns={0}", (nodaFire - bclInstant).ToInt64Nanoseconds());
+        nodaFire.ToUnixTimeTicks().Should().Be(bclInstant.ToUnixTimeTicks());
+    }
+
+    /// <summary>
+    ///   Verifies spring-gap GetDelay absolute next-fire Instant for <see cref="SkippedTimeBehavior.Skip"/> matches
+    ///   the BCL helper without relying on <see cref="Duration.ToTimeSpan"/> truncation.
+    /// </summary>
+    /// <remarks>
+    ///   Instant equality companion for VZ-148 / RunBefore spring-forward hang helper contract (Skip stays green).
+    /// </remarks>
+    [Fact]
+    public void GetDelayUntilNextLocalDayTime_SpringGap_Skip_NextFireInstantEqualsBclOracle ()
+    {
+        TimeZoneInfo tz = CreateUsEasternStyleZone();
+        DateTimeZone zone = BclDateTimeZone.FromTimeZoneInfo(tz);
+        Instant now = Instant.FromUtc(2025, 3, 9, 6, 0, 0);
+        LocalTime target = new(2, 30, 0);
+        DateTimeOffset nowDto = new(now.ToDateTimeUtc(), TimeSpan.Zero);
+
+        TimeSpan bclDelay = DayTimeBclLocalWallTimeScheduling.GetDelayUntilNextLocalDayTime(nowDto, tz,
+            LocalTimeToTimeOnly(target), SkippedTimeBehavior.Skip, DuplicateTimeBehavior.RunLast);
+        Duration nodaDelay = DayTimeNodaLocalWallTimeScheduling.GetDelayUntilNextLocalDayTime(now, zone, target,
+            SkippedTimeBehavior.Skip, DuplicateTimeBehavior.RunLast);
+
+        Instant nodaNext = now + nodaDelay;
+        Instant bclNext = Instant.FromDateTimeOffset(nowDto + bclDelay);
+        nodaNext.Should().Be(bclNext);
+        nodaNext.ToUnixTimeTicks().Should().Be(bclNext.ToUnixTimeTicks());
+    }
+
+    /// <summary>
+    ///   Verifies spring-gap GetDelay absolute next-fire Instant for <see cref="SkippedTimeBehavior.RunAfter"/>
+    ///   matches the BCL helper without relying on <see cref="Duration.ToTimeSpan"/> truncation.
+    /// </summary>
+    /// <remarks>
+    ///   Instant equality companion for VZ-148 / RunBefore spring-forward hang helper contract (RunAfter stays green).
+    /// </remarks>
+    [Fact]
+    public void GetDelayUntilNextLocalDayTime_SpringGap_RunAfter_NextFireInstantEqualsBclOracle ()
+    {
+        TimeZoneInfo tz = CreateUsEasternStyleZone();
+        DateTimeZone zone = BclDateTimeZone.FromTimeZoneInfo(tz);
+        Instant now = Instant.FromUtc(2025, 3, 9, 6, 0, 0);
+        LocalTime target = new(2, 30, 0);
+        DateTimeOffset nowDto = new(now.ToDateTimeUtc(), TimeSpan.Zero);
+
+        TimeSpan bclDelay = DayTimeBclLocalWallTimeScheduling.GetDelayUntilNextLocalDayTime(nowDto, tz,
+            LocalTimeToTimeOnly(target), SkippedTimeBehavior.RunAfter, DuplicateTimeBehavior.RunLast);
+        Duration nodaDelay = DayTimeNodaLocalWallTimeScheduling.GetDelayUntilNextLocalDayTime(now, zone, target,
+            SkippedTimeBehavior.RunAfter, DuplicateTimeBehavior.RunLast);
+
+        Instant nodaNext = now + nodaDelay;
+        Instant bclNext = Instant.FromDateTimeOffset(nowDto + bclDelay);
+        nodaNext.Should().Be(bclNext);
+        nodaNext.ToUnixTimeTicks().Should().Be(bclNext.ToUnixTimeTicks());
+    }
+
+    /// <summary>
+    ///   Verifies spring-gap GetDelay absolute next-fire Instant for <see cref="SkippedTimeBehavior.RunBefore"/>
+    ///   matches the BCL helper at tick resolution (Eastern <c>06:59:59.9999999Z</c>).
+    /// </summary>
+    /// <remarks>
+    ///   Added for the RunBefore spring-forward hang / VZ-148. Must fail on unfixed Noda
+    ///   <see cref="Duration.Epsilon"/> (1 ns) RunBefore; <c>ToTimeSpan()</c> oracles cannot see that drift.
+    /// </remarks>
+    [Fact]
+    public void GetDelayUntilNextLocalDayTime_SpringGap_RunBefore_NextFireInstantEqualsBclOracle ()
+    {
+        TimeZoneInfo tz = CreateUsEasternStyleZone();
+        DateTimeZone zone = BclDateTimeZone.FromTimeZoneInfo(tz);
+        Instant now = Instant.FromUtc(2025, 3, 9, 6, 0, 0);
+        LocalTime target = new(2, 30, 0);
+        DateTimeOffset nowDto = new(now.ToDateTimeUtc(), TimeSpan.Zero);
+        Instant expected = ExpectedEasternSpringGapRunBeforeInstant();
+
+        TimeSpan bclDelay = DayTimeBclLocalWallTimeScheduling.GetDelayUntilNextLocalDayTime(nowDto, tz,
+            LocalTimeToTimeOnly(target), SkippedTimeBehavior.RunBefore, DuplicateTimeBehavior.RunLast);
+        Duration nodaDelay = DayTimeNodaLocalWallTimeScheduling.GetDelayUntilNextLocalDayTime(now, zone, target,
+            SkippedTimeBehavior.RunBefore, DuplicateTimeBehavior.RunLast);
+
+        Instant nodaNext = now + nodaDelay;
+        Instant bclNext = Instant.FromDateTimeOffset(nowDto + bclDelay);
+        bclNext.Should().Be(expected);
+        // Default Instant display can hide sub-second drift; because-clause surfaces Epsilon vs one-tick (VZ-148).
+        nodaNext.Should().Be(bclNext,
+            "noda-bcl delta ns={0}", (nodaNext - bclNext).ToInt64Nanoseconds());
+        nodaNext.ToUnixTimeTicks().Should().Be(bclNext.ToUnixTimeTicks());
+    }
+
+    /// <summary>
+    ///   Verifies that after truncating a spring-gap <see cref="SkippedTimeBehavior.RunBefore"/> fire Instant to a
+    ///   BCL tick (via <see cref="Instant.ToDateTimeUtc"/>), recomputed next-due makes measurable tick progress.
+    /// </summary>
+    /// <remarks>
+    ///   Models the Noda <c>PrimeTestClock</c> virtual day-time recompute path that hangs for RunBefore across a
+    ///   spring-forward gap (VZ-148): unfixed Noda fire is gap start minus 1 ns; truncation yields gap start minus
+    ///   one tick; recompute still returns a 99 ns delay that truncates back to the same due tick (no progress).
+    ///   After Phase 4 tick-aligns RunBefore, delay rolls to the next calendar day.
+    /// </remarks>
+    [Fact]
+    public void GetDelayUntilNextLocalDayTime_SpringGap_RunBefore_TruncatedFireTick_NextDueStrictlyAfterNow ()
+    {
+        TimeZoneInfo tz = CreateUsEasternStyleZone();
+        DateTimeZone zone = BclDateTimeZone.FromTimeZoneInfo(tz);
+        LocalDate date = new(2025, 3, 9);
+        LocalTime target = new(2, 30, 0);
+
+        DayTimeNodaLocalWallTimeScheduling.TryGetLocalDayTimeFireInstantForDate(date, target, zone,
+            SkippedTimeBehavior.RunBefore, DuplicateTimeBehavior.RunLast, out Instant nodaFire)
+            .Should().BeTrue();
+
+        Instant scheduleNow = TruncateToBclTick(nodaFire);
+        Duration delay = DayTimeNodaLocalWallTimeScheduling.GetDelayUntilNextLocalDayTime(scheduleNow, zone, target,
+            SkippedTimeBehavior.RunBefore, DuplicateTimeBehavior.RunLast);
+        Instant nextDueTruncated = TruncateToBclTick(scheduleNow + delay);
+
+        nextDueTruncated.Should().BeGreaterThan(scheduleNow,
+            "truncated next-due must advance past scheduleNow; delay ns={0}, scheduleNow ticks={1}, nextDue ticks={2}",
+            delay.ToInt64Nanoseconds(), scheduleNow.ToUnixTimeTicks(), nextDueTruncated.ToUnixTimeTicks());
     }
 
     /// <summary>
