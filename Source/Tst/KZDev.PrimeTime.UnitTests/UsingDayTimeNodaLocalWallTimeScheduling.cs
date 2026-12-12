@@ -204,8 +204,8 @@ public class UsingDayTimeNodaLocalWallTimeScheduling : UnitTestBase
     /// </summary>
     /// <remarks>
     ///   Added for the RunBefore spring-forward hang / VZ-148. Existing <c>ToTimeSpan()</c> oracles hide the
-    ///   99 ns Noda <see cref="Duration.Epsilon"/> drift; Instant equality must fail on unfixed code and pass after
-    ///   Phase 4 tick-aligns RunBefore to one BCL tick before gap start.
+    ///   historical 99 ns Noda <see cref="Duration.Epsilon"/> drift; Instant equality was the Phase 1 red oracle and
+    ///   is green after tick-align (<c>Duration.FromTicks(1)</c> / one BCL tick before gap start).
     /// </remarks>
     [Fact]
     public void TryGetLocalDayTimeFireInstantForDate_SpringGap_RunBefore_InstantEqualsBclOracle ()
@@ -292,8 +292,9 @@ public class UsingDayTimeNodaLocalWallTimeScheduling : UnitTestBase
     ///   matches the BCL helper at tick resolution (Eastern <c>06:59:59.9999999Z</c>).
     /// </summary>
     /// <remarks>
-    ///   Added for the RunBefore spring-forward hang / VZ-148. Must fail on unfixed Noda
-    ///   <see cref="Duration.Epsilon"/> (1 ns) RunBefore; <c>ToTimeSpan()</c> oracles cannot see that drift.
+    ///   Added for the RunBefore spring-forward hang / VZ-148. Historical TDD red on unfixed Noda
+    ///   <see cref="Duration.Epsilon"/> (1 ns) RunBefore (<c>ToTimeSpan()</c> oracles cannot see that drift); green
+    ///   after tick-align to one BCL tick before gap start.
     /// </remarks>
     [Fact]
     public void GetDelayUntilNextLocalDayTime_SpringGap_RunBefore_NextFireInstantEqualsBclOracle ()
@@ -324,10 +325,10 @@ public class UsingDayTimeNodaLocalWallTimeScheduling : UnitTestBase
     ///   BCL tick (via <see cref="Instant.ToDateTimeUtc"/>), recomputed next-due makes measurable tick progress.
     /// </summary>
     /// <remarks>
-    ///   Models the Noda <c>PrimeTestClock</c> virtual day-time recompute path that hangs for RunBefore across a
-    ///   spring-forward gap (VZ-148): unfixed Noda fire is gap start minus 1 ns; truncation yields gap start minus
-    ///   one tick; recompute still returns a 99 ns delay that truncates back to the same due tick (no progress).
-    ///   After Phase 4 tick-aligns RunBefore, delay rolls to the next calendar day.
+    ///   Models the Noda <c>PrimeTestClock</c> virtual day-time recompute path that hung for RunBefore across a
+    ///   spring-forward gap (VZ-148): historical Epsilon fire was gap start minus 1 ns; truncation yielded gap start
+    ///   minus one tick; recompute returned a 99 ns delay that truncated back to the same due tick (no progress).
+    ///   After tick-align (<c>Duration.FromTicks(1)</c>), delay rolls to the next calendar day.
     /// </remarks>
     [Fact]
     public void GetDelayUntilNextLocalDayTime_SpringGap_RunBefore_TruncatedFireTick_NextDueStrictlyAfterNow ()

@@ -47,7 +47,7 @@ internal static class DayTimeNodaLocalWallTimeScheduling
                 fireInstant = mapping.LateInterval.Start;
                 return true;
             case SkippedTimeBehavior.RunBefore:
-                fireInstant = mapping.EarlyInterval.End - Duration.Epsilon;
+                fireInstant = mapping.EarlyInterval.End - Duration.FromTicks(1);
                 return true;
             default:
                 throw new ArgumentOutOfRangeException(nameof(skippedTimeBehavior));
