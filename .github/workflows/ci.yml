@@ -15,6 +15,9 @@ jobs:
     name: test-standard
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    # America/Chicago so SystemClock Local DST Advance Facts see US Central spring/fall transitions (C7 / VZ-148).
+    env:
+      TZ: America/Chicago
     steps:
       - name: Checkout
         uses: actions/checkout@v4

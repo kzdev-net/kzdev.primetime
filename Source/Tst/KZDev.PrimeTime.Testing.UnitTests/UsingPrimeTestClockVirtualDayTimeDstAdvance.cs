@@ -13,12 +13,13 @@ namespace KZDev.PrimeTime.Testing.UnitTests;
 
 /// <summary>
 ///   Hang-safe Advance coverage for Noda <see cref="PrimeTestClock"/> virtual local day-time timers across the
-///   America/Chicago spring-forward gap (Skip / RunAfter / RunBefore matrix and edge cases).
+///   America/Chicago spring-forward gap (Skip / RunAfter / RunBefore matrix and edge cases) and fall-back overlap pins.
 /// </summary>
 /// <remarks>
 ///   Added for the RunBefore spring-forward hang / VZ-148. On unfixed product code
 ///   (<c>Duration.Epsilon</c> RunBefore), RunBefore Advance cases must fail as timeout and/or wrong fire
-///   semantics; Skip and RunAfter Advance cells must stay green. Hang guards and hit caps prevent unbounded CI spin.
+///   semantics; Skip and RunAfter Advance cells must stay green. Fall-back RunFirst / RunLast Advance pins document
+///   unchanged overlap scheduling (C4) and must stay green. Hang guards and hit caps prevent unbounded CI spin.
 /// </remarks>
 [ExcludeFromCodeCoverage]
 public class UsingPrimeTestClockVirtualDayTimeDstAdvance : UnitTestBase
@@ -37,6 +38,16 @@ public class UsingPrimeTestClockVirtualDayTimeDstAdvance : UnitTestBase
     ///   Local wall target used by the research matrix (02:30).
     /// </summary>
     private static readonly LocalTime TargetLocalTime = new(2, 30, 0);
+
+    /// <summary>
+    ///   Research / Absolute clock start before the Chicago fall-back overlap day.
+    /// </summary>
+    private static readonly Instant ChicagoFallBackAdvanceStartInstant = Instant.FromUtc(2025, 11, 1, 18, 0, 0);
+
+    /// <summary>
+    ///   Local wall target used by the Chicago fall-back overlap pins (01:30).
+    /// </summary>
+    private static readonly LocalTime FallBackTargetLocalTime = new(1, 30, 0);
 
     /// <summary>
     ///   Initializes a new instance of the <see cref="UsingPrimeTestClockVirtualDayTimeDstAdvance"/> class.
@@ -79,6 +90,18 @@ public class UsingPrimeTestClockVirtualDayTimeDstAdvance : UnitTestBase
     private static Instant ExpectedChicagoSpringGapRunAfterInstant () => ChicagoSpringGapStartInstant();
 
     /// <summary>
+    ///   Fall-back RunFirst Absolute pin (<c>2025-11-02T06:30:00Z</c> / 01:30-05:00).
+    /// </summary>
+    /// <returns>The earlier-UTC overlap fire Instant.</returns>
+    private static Instant ExpectedChicagoFallBackRunFirstInstant () => Instant.FromUtc(2025, 11, 2, 6, 30, 0);
+
+    /// <summary>
+    ///   Fall-back RunLast Absolute pin (<c>2025-11-02T07:30:00Z</c> / 01:30-06:00).
+    /// </summary>
+    /// <returns>The later-UTC overlap fire Instant.</returns>
+    private static Instant ExpectedChicagoFallBackRunLastInstant () => Instant.FromUtc(2025, 11, 2, 7, 30, 0);
+
+    /// <summary>
     ///   Builds day-time options for the spring-gap matrix with <see cref="DuplicateTimeBehavior.RunLast"/>.
     /// </summary>
     /// <param name="skippedTimeBehavior">Skipped-time policy under test.</param>
@@ -88,6 +111,18 @@ public class UsingPrimeTestClockVirtualDayTimeDstAdvance : UnitTestBase
         {
             SkippedTimeBehavior = skippedTimeBehavior,
             DuplicateTimeBehavior = DuplicateTimeBehavior.RunLast
+        };
+
+    /// <summary>
+    ///   Builds day-time options for fall-back overlap pins (DuplicateTimeBehavior under test).
+    /// </summary>
+    /// <param name="duplicateTimeBehavior">Overlap resolution under test.</param>
+    /// <returns>The configured <see cref="DayTimeTimerOptions"/>.</returns>
+    private static DayTimeTimerOptions CreateFallBackOptions (DuplicateTimeBehavior duplicateTimeBehavior) =>
+        new()
+        {
+            SkippedTimeBehavior = SkippedTimeBehavior.RunAfter,
+            DuplicateTimeBehavior = duplicateTimeBehavior
         };
 
     /// <summary>
@@ -230,6 +265,27 @@ public class UsingPrimeTestClockVirtualDayTimeDstAdvance : UnitTestBase
         CappedFireRecorder captureRecorder = recorder;
         DayTimeTimerOptions options = CreateSpringGapOptions(skippedTimeBehavior);
         timer = clock.RegisterTimeOfDay(TargetLocalTime, () => captureRecorder.OnFire(), cancellationToken,
+            timerOptions: options);
+        recorder.Attach(timer);
+    }
+
+    /// <summary>
+    ///   Registers a local 01:30 timer on a Chicago clock for fall-back overlap pins and returns a capped recorder.
+    /// </summary>
+    /// <param name="duplicateTimeBehavior">Overlap resolution under test.</param>
+    /// <param name="clock">Receives the created clock.</param>
+    /// <param name="timer">Receives the registered timer.</param>
+    /// <param name="recorder">Receives the capped fire recorder.</param>
+    /// <param name="cancellationToken">Registration cancellation token.</param>
+    private static void CreateChicagoFallBackClock (DuplicateTimeBehavior duplicateTimeBehavior,
+        out IPrimeTestClock clock, out IClockDayTimeTimer timer, out CappedFireRecorder recorder,
+        CancellationToken cancellationToken)
+    {
+        clock = new PrimeTestClock(ChicagoFallBackAdvanceStartInstant, ChicagoZone());
+        recorder = new CappedFireRecorder(clock);
+        CappedFireRecorder captureRecorder = recorder;
+        DayTimeTimerOptions options = CreateFallBackOptions(duplicateTimeBehavior);
+        timer = clock.RegisterTimeOfDay(FallBackTargetLocalTime, () => captureRecorder.OnFire(), cancellationToken,
             timerOptions: options);
         recorder.Attach(timer);
     }
@@ -446,6 +502,52 @@ public class UsingPrimeTestClockVirtualDayTimeDstAdvance : UnitTestBase
             await Task.Delay(TimeSpan.FromMilliseconds(200), cancellationToken);
             recorder.HitCount.Should().Be(hitsAtCapObservation,
                 "dispose-at-cap must stop further fires (RunBefore spring-forward hang / VZ-148 hang guard).");
+            recorder.HitsAfterDispose.Should().Be(0);
+        }
+    }
+
+    /// <summary>
+    ///   Verifies RunFirst Advance across the Chicago fall-back overlap fires once at the earlier Absolute Instant.
+    /// </summary>
+    /// <remarks>
+    ///   Documents unchanged fall-back / DuplicateTimeBehavior.RunFirst scheduling (C4); companion pin for VZ-148.
+    ///   Uses 24 h so the Advance crosses the overlap day without the following day's 01:30.
+    /// </remarks>
+    [Fact]
+    public async Task RegisterTimeOfDay_LocalChicagoFallBackRunFirst_AdvanceAcrossOverlap_FiresEarlierOverlapInstant ()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        CreateChicagoFallBackClock(DuplicateTimeBehavior.RunFirst, out IPrimeTestClock clock,
+            out IClockDayTimeTimer timer, out CappedFireRecorder recorder, cancellationToken);
+        using (timer)
+        {
+            await AdvanceWithHangGuardAsync(clock, Duration.FromHours(24), cancellationToken);
+
+            recorder.HitCount.Should().Be(1);
+            recorder.Fires.Should().Equal(ExpectedChicagoFallBackRunFirstInstant());
+            recorder.HitsAfterDispose.Should().Be(0);
+        }
+    }
+
+    /// <summary>
+    ///   Verifies RunLast Advance across the Chicago fall-back overlap fires once at the later Absolute Instant.
+    /// </summary>
+    /// <remarks>
+    ///   Documents unchanged fall-back / DuplicateTimeBehavior.RunLast scheduling (C4); companion pin for VZ-148.
+    ///   Uses 24 h so the Advance crosses the overlap day without the following day's 01:30.
+    /// </remarks>
+    [Fact]
+    public async Task RegisterTimeOfDay_LocalChicagoFallBackRunLast_AdvanceAcrossOverlap_FiresLaterOverlapInstant ()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        CreateChicagoFallBackClock(DuplicateTimeBehavior.RunLast, out IPrimeTestClock clock,
+            out IClockDayTimeTimer timer, out CappedFireRecorder recorder, cancellationToken);
+        using (timer)
+        {
+            await AdvanceWithHangGuardAsync(clock, Duration.FromHours(24), cancellationToken);
+
+            recorder.HitCount.Should().Be(1);
+            recorder.Fires.Should().Equal(ExpectedChicagoFallBackRunLastInstant());
             recorder.HitsAfterDispose.Should().Be(0);
         }
     }

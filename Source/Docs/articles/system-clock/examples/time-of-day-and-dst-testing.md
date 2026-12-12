@@ -10,6 +10,10 @@ Deterministic DST tests under a virtual **`PrimeTestClock`**. The System Clock s
 - The third test demonstrates a **stable baseline**: advancing the virtual clock 400 days never throws, regardless of DST behavior of the host.
 - For deterministic DST behavior independent of the host, prefer the **PrimeTime / NodaTime** stack, which can construct a `PrimeTestClock` against a fixed TZDB **`DateTimeZone`**.
 
+## Unit Advance Facts (Local DST gap / overlap)
+
+SystemClock unit tests such as `UsingPrimeTestClockVirtualDayTimeDstAdvance` assert Absolute fire instants across spring-forward gaps and fall-back overlaps. Those Facts require a Chicago-style `TimeZoneInfo.Local` (US Central). On Linux/CI set `TZ=America/Chicago`; on Windows use a Central Time local zone. If Local has no spring gap / fall-back overlap for the scenario dates, the Facts **fail** with an actionable message — they do not skip.
+
 ## Related
 
 - [Time-of-day and DST (production)](time-of-day-and-dst-production.md) — wall-clock scheduling and environment probes in the example app.
