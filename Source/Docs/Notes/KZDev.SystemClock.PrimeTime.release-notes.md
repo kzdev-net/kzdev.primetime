@@ -11,6 +11,23 @@
 - Use `- None.` for categories without entries.
 - In `### Package`, inline Markdown (bold, code) is allowed; NuGet pack strips it to plain text for the nuspec `releaseNotes` field. GitHub release bodies and DocFX keep full Markdown from these files.
 
+## Version 1.0.1
+
+### Added
+- None.
+
+### Changed
+- None.
+
+### Fixed
+- None.
+
+### Notes
+- Lockstep patch with the NodaTime-track **1.0.1** release. No SystemClock product change for the RunBefore spring-forward hang (Z-148); BCL path was already tick-aligned.
+
+### Package
+- **KZDev.SystemClock.PrimeTime** v1.0.1 — lockstep version; no Z-148 product change.
+
 ## Version 1.0.0
 
 ### Added

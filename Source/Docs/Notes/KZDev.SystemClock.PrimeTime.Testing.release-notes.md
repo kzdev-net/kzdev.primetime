@@ -11,6 +11,23 @@
 - Use `- None.` for categories without entries.
 - In `### Package`, inline Markdown (bold, code) is allowed; NuGet pack strips it to plain text for the nuspec `releaseNotes` field. GitHub release bodies and DocFX keep full Markdown from these files.
 
+## Version 1.0.1
+
+### Added
+- None.
+
+### Changed
+- Packed dependency floor on **`KZDev.SystemClock.PrimeTime`** rises to **1.0.1** (lockstep with the production packages).
+
+### Fixed
+- None.
+
+### Notes
+- Lockstep with SystemClock core 1.0.1. Companion DST Advance / fall-back pins remain available for Chicago Local (`TZ=America/Chicago` on CI).
+
+### Package
+- **KZDev.SystemClock.PrimeTime.Testing** v1.0.1 — lockstep with core 1.0.1.
+
 ## Version 1.0.0
 
 ### Added

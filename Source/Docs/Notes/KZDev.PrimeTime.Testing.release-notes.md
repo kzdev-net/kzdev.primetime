@@ -11,6 +11,23 @@
 - Use `- None.` for categories without entries.
 - In `### Package`, inline Markdown (bold, code) is allowed; NuGet pack strips it to plain text for the nuspec `releaseNotes` field. GitHub release bodies and DocFX keep full Markdown from these files.
 
+## Version 1.0.1
+
+### Added
+- None.
+
+### Changed
+- Packed dependency floor on **`KZDev.PrimeTime`** rises to **1.0.1** (lockstep with the production patch).
+
+### Fixed
+- None.
+
+### Notes
+- Includes hang-safe DST Advance regression coverage for Noda RunBefore spring-forward (Z-148). Use with **`KZDev.PrimeTime`** v1.0.1.
+
+### Package
+- **KZDev.PrimeTime.Testing** v1.0.1 — lockstep with core 1.0.1; DST RunBefore hang regressions.
+
 ## Version 1.0.0
 
 ### Added

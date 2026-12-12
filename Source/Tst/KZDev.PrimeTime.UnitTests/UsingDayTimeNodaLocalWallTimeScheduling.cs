@@ -147,7 +147,7 @@ public class UsingDayTimeNodaLocalWallTimeScheduling : UnitTestBase
     /// </summary>
     /// <remarks>
     ///   Instant/tick equality companion to the existing <c>ToTimeSpan()</c> oracle. Covers the RunBefore
-    ///   spring-forward hang / VZ-148 helper contract (Skip cell must stay green).
+    ///   spring-forward hang / Z-148 helper contract (Skip cell must stay green).
     /// </remarks>
     [Fact]
     public void TryGetLocalDayTimeFireInstantForDate_SpringGap_Skip_InstantParityWithBclOracle ()
@@ -176,7 +176,7 @@ public class UsingDayTimeNodaLocalWallTimeScheduling : UnitTestBase
     /// </summary>
     /// <remarks>
     ///   Instant/tick equality companion to the existing <c>ToTimeSpan()</c> oracle. Covers the RunBefore
-    ///   spring-forward hang / VZ-148 helper contract (RunAfter cell must stay green).
+    ///   spring-forward hang / Z-148 helper contract (RunAfter cell must stay green).
     /// </remarks>
     [Fact]
     public void TryGetLocalDayTimeFireInstantForDate_SpringGap_RunAfter_InstantEqualsBclOracle ()
@@ -203,7 +203,7 @@ public class UsingDayTimeNodaLocalWallTimeScheduling : UnitTestBase
     ///   at tick resolution (Eastern last valid pre-gap tick).
     /// </summary>
     /// <remarks>
-    ///   Added for the RunBefore spring-forward hang / VZ-148. Existing <c>ToTimeSpan()</c> oracles hide the
+    ///   Added for the RunBefore spring-forward hang / Z-148. Existing <c>ToTimeSpan()</c> oracles hide the
     ///   historical 99 ns Noda <see cref="Duration.Epsilon"/> drift; Instant equality was the Phase 1 red oracle and
     ///   is green after tick-align (<c>Duration.FromTicks(1)</c> / one BCL tick before gap start).
     /// </remarks>
@@ -227,7 +227,7 @@ public class UsingDayTimeNodaLocalWallTimeScheduling : UnitTestBase
 
         Instant bclInstant = Instant.FromDateTimeOffset(bclFire);
         bclInstant.Should().Be(expected);
-        // Default Instant display can hide sub-second drift; because-clause surfaces Epsilon vs one-tick (VZ-148).
+        // Default Instant display can hide sub-second drift; because-clause surfaces Epsilon vs one-tick (Z-148).
         nodaFire.Should().Be(bclInstant,
             "noda-bcl delta ns={0}", (nodaFire - bclInstant).ToInt64Nanoseconds());
         nodaFire.ToUnixTimeTicks().Should().Be(bclInstant.ToUnixTimeTicks());
@@ -238,7 +238,7 @@ public class UsingDayTimeNodaLocalWallTimeScheduling : UnitTestBase
     ///   the BCL helper without relying on <see cref="Duration.ToTimeSpan"/> truncation.
     /// </summary>
     /// <remarks>
-    ///   Instant equality companion for VZ-148 / RunBefore spring-forward hang helper contract (Skip stays green).
+    ///   Instant equality companion for Z-148 / RunBefore spring-forward hang helper contract (Skip stays green).
     /// </remarks>
     [Fact]
     public void GetDelayUntilNextLocalDayTime_SpringGap_Skip_NextFireInstantEqualsBclOracle ()
@@ -265,7 +265,7 @@ public class UsingDayTimeNodaLocalWallTimeScheduling : UnitTestBase
     ///   matches the BCL helper without relying on <see cref="Duration.ToTimeSpan"/> truncation.
     /// </summary>
     /// <remarks>
-    ///   Instant equality companion for VZ-148 / RunBefore spring-forward hang helper contract (RunAfter stays green).
+    ///   Instant equality companion for Z-148 / RunBefore spring-forward hang helper contract (RunAfter stays green).
     /// </remarks>
     [Fact]
     public void GetDelayUntilNextLocalDayTime_SpringGap_RunAfter_NextFireInstantEqualsBclOracle ()
@@ -292,7 +292,7 @@ public class UsingDayTimeNodaLocalWallTimeScheduling : UnitTestBase
     ///   matches the BCL helper at tick resolution (Eastern <c>06:59:59.9999999Z</c>).
     /// </summary>
     /// <remarks>
-    ///   Added for the RunBefore spring-forward hang / VZ-148. Historical TDD red on unfixed Noda
+    ///   Added for the RunBefore spring-forward hang / Z-148. Historical TDD red on unfixed Noda
     ///   <see cref="Duration.Epsilon"/> (1 ns) RunBefore (<c>ToTimeSpan()</c> oracles cannot see that drift); green
     ///   after tick-align to one BCL tick before gap start.
     /// </remarks>
@@ -314,7 +314,7 @@ public class UsingDayTimeNodaLocalWallTimeScheduling : UnitTestBase
         Instant nodaNext = now + nodaDelay;
         Instant bclNext = Instant.FromDateTimeOffset(nowDto + bclDelay);
         bclNext.Should().Be(expected);
-        // Default Instant display can hide sub-second drift; because-clause surfaces Epsilon vs one-tick (VZ-148).
+        // Default Instant display can hide sub-second drift; because-clause surfaces Epsilon vs one-tick (Z-148).
         nodaNext.Should().Be(bclNext,
             "noda-bcl delta ns={0}", (nodaNext - bclNext).ToInt64Nanoseconds());
         nodaNext.ToUnixTimeTicks().Should().Be(bclNext.ToUnixTimeTicks());
@@ -326,7 +326,7 @@ public class UsingDayTimeNodaLocalWallTimeScheduling : UnitTestBase
     /// </summary>
     /// <remarks>
     ///   Models the Noda <c>PrimeTestClock</c> virtual day-time recompute path that hung for RunBefore across a
-    ///   spring-forward gap (VZ-148): historical Epsilon fire was gap start minus 1 ns; truncation yielded gap start
+    ///   spring-forward gap (Z-148): historical Epsilon fire was gap start minus 1 ns; truncation yielded gap start
     ///   minus one tick; recompute returned a 99 ns delay that truncated back to the same due tick (no progress).
     ///   After tick-align (<c>Duration.FromTicks(1)</c>), delay rolls to the next calendar day.
     /// </remarks>

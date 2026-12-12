@@ -16,7 +16,7 @@ namespace KZDev.PrimeTime.Testing.UnitTests;
 ///   America/Chicago spring-forward gap (Skip / RunAfter / RunBefore matrix and edge cases) and fall-back overlap pins.
 /// </summary>
 /// <remarks>
-///   Added for the RunBefore spring-forward hang / VZ-148. Historical TDD evidence on unfixed
+///   Added for the RunBefore spring-forward hang / Z-148. Historical TDD evidence on unfixed
 ///   <c>Duration.Epsilon</c> RunBefore showed Advance timeout / wrong fire semantics; after tick-align
 ///   (<c>Duration.FromTicks(1)</c>) RunBefore Advance cells are green. Skip and RunAfter Advance cells and
 ///   fall-back RunFirst / RunLast pins must stay green (C4). Hang guards and hit caps prevent unbounded CI spin.
@@ -25,7 +25,7 @@ namespace KZDev.PrimeTime.Testing.UnitTests;
 public class UsingPrimeTestClockVirtualDayTimeDstAdvance : UnitTestBase
 {
     /// <summary>
-    ///   Callback hit cap proving runaway re-fire without allowing millions of callbacks (VZ-148 hang guard).
+    ///   Callback hit cap proving runaway re-fire without allowing millions of callbacks (Z-148 hang guard).
     /// </summary>
     private const int FireHitCap = 50;
 
@@ -127,7 +127,7 @@ public class UsingPrimeTestClockVirtualDayTimeDstAdvance : UnitTestBase
 
     /// <summary>
     ///   Runs <see cref="IPrimeTestClock.Advance(Duration)"/> on a background task and fails as a timeout if it does
-    ///   not complete within <see cref="UnitTestBase.RunForTestWaitTimeout"/> (RunBefore spring-forward hang / VZ-148).
+    ///   not complete within <see cref="UnitTestBase.RunForTestWaitTimeout"/> (RunBefore spring-forward hang / Z-148).
     /// </summary>
     /// <param name="clock">The clock under test.</param>
     /// <param name="advance">Virtual duration to advance.</param>
@@ -141,7 +141,7 @@ public class UsingPrimeTestClockVirtualDayTimeDstAdvance : UnitTestBase
         if (completed != advanceTask)
         {
             throw new TimeoutException(
-                "Advance did not complete within RunForTestWaitTimeout; likely the RunBefore spring-forward hang / VZ-148.");
+                "Advance did not complete within RunForTestWaitTimeout; likely the RunBefore spring-forward hang / Z-148.");
         }
 
         await advanceTask;
@@ -169,7 +169,7 @@ public class UsingPrimeTestClockVirtualDayTimeDstAdvance : UnitTestBase
     }
 
     /// <summary>
-    ///   Records fire Instants with a hit cap that disposes the timer to stop runaway re-fire (VZ-148).
+    ///   Records fire Instants with a hit cap that disposes the timer to stop runaway re-fire (Z-148).
     /// </summary>
     private sealed class CappedFireRecorder
     {
@@ -312,7 +312,7 @@ public class UsingPrimeTestClockVirtualDayTimeDstAdvance : UnitTestBase
         };
 
         recorder.HitCount.Should().Be(expected.Length,
-            "RunBefore spring-forward hang / VZ-148: healthy Advance must fire exactly the matrix count (not runaway).");
+            "RunBefore spring-forward hang / Z-148: healthy Advance must fire exactly the matrix count (not runaway).");
         recorder.Fires.Should().Equal(expected);
         recorder.HitsAfterDispose.Should().Be(0);
     }
@@ -321,7 +321,7 @@ public class UsingPrimeTestClockVirtualDayTimeDstAdvance : UnitTestBase
     ///   Verifies Skip Advance across the Chicago spring gap fires once at next-day 02:30 Absolute Instant.
     /// </summary>
     /// <remarks>
-    ///   Companion cell for RunBefore spring-forward hang / VZ-148; Skip must stay green on unfixed code.
+    ///   Companion cell for RunBefore spring-forward hang / Z-148; Skip must stay green on unfixed code.
     /// </remarks>
     [Fact]
     public async Task RegisterTimeOfDay_LocalChicagoSpringGapSkip_Advance48Hours_FiresNextDayTargetOnly ()
@@ -340,7 +340,7 @@ public class UsingPrimeTestClockVirtualDayTimeDstAdvance : UnitTestBase
     ///   Verifies RunAfter Advance across the Chicago spring gap fires at gap end then next-day 02:30.
     /// </summary>
     /// <remarks>
-    ///   Companion cell for RunBefore spring-forward hang / VZ-148; RunAfter must stay green on unfixed code.
+    ///   Companion cell for RunBefore spring-forward hang / Z-148; RunAfter must stay green on unfixed code.
     /// </remarks>
     [Fact]
     public async Task RegisterTimeOfDay_LocalChicagoSpringGapRunAfter_Advance48Hours_FiresGapEndThenNextDay ()
@@ -359,7 +359,7 @@ public class UsingPrimeTestClockVirtualDayTimeDstAdvance : UnitTestBase
     ///   Verifies RunBefore Advance 48 h across the Chicago spring gap fires gap-start-minus-one-tick then next-day 02:30.
     /// </summary>
     /// <remarks>
-    ///   Added for the RunBefore spring-forward hang / VZ-148. Historical TDD red on unfixed
+    ///   Added for the RunBefore spring-forward hang / Z-148. Historical TDD red on unfixed
     ///   <c>Duration.Epsilon</c>; after tick-align expects healthy two-fire Absolute pins.
     /// </remarks>
     [Fact]
@@ -379,7 +379,7 @@ public class UsingPrimeTestClockVirtualDayTimeDstAdvance : UnitTestBase
     ///   Verifies RunBefore hourly-step Advance across the Chicago spring gap yields the same Absolute fire Instants.
     /// </summary>
     /// <remarks>
-    ///   Added for the RunBefore spring-forward hang / VZ-148. Proves the hang is not unique to a single large Advance.
+    ///   Added for the RunBefore spring-forward hang / Z-148. Proves the hang is not unique to a single large Advance.
     /// </remarks>
     [Fact]
     public async Task RegisterTimeOfDay_LocalChicagoSpringGapRunBefore_AdvanceHourlySteps_FiresTickBeforeGapThenNextDay ()
@@ -398,7 +398,7 @@ public class UsingPrimeTestClockVirtualDayTimeDstAdvance : UnitTestBase
     ///   Verifies Skip hourly-step Advance still yields the single next-day Absolute fire Instant.
     /// </summary>
     /// <remarks>
-    ///   Companion cell for RunBefore spring-forward hang / VZ-148 matrix (Skip stays green).
+    ///   Companion cell for RunBefore spring-forward hang / Z-148 matrix (Skip stays green).
     /// </remarks>
     [Fact]
     public async Task RegisterTimeOfDay_LocalChicagoSpringGapSkip_AdvanceHourlySteps_FiresNextDayTargetOnly ()
@@ -417,7 +417,7 @@ public class UsingPrimeTestClockVirtualDayTimeDstAdvance : UnitTestBase
     ///   Verifies Advance that lands exactly on the intended RunBefore fire tick still reaches healthy matrix fires.
     /// </summary>
     /// <remarks>
-    ///   Added for the RunBefore spring-forward hang / VZ-148. Exercises due-at-exact-tick dispatch; hang guard
+    ///   Added for the RunBefore spring-forward hang / Z-148. Exercises due-at-exact-tick dispatch; hang guard
     ///   retained from the historical TDD red path.
     /// </remarks>
     [Fact]
@@ -449,7 +449,7 @@ public class UsingPrimeTestClockVirtualDayTimeDstAdvance : UnitTestBase
     ///   Verifies starting after the gap-day RunBefore fire schedules the next-day 02:30 Absolute Instant only.
     /// </summary>
     /// <remarks>
-    ///   Edge for RunBefore spring-forward hang / VZ-148: when the gap-day sub-tick due is never scheduled, Advance
+    ///   Edge for RunBefore spring-forward hang / Z-148: when the gap-day sub-tick due is never scheduled, Advance
     ///   must complete with a single next-day fire even on unfixed product code.
     /// </remarks>
     [Fact]
@@ -476,7 +476,7 @@ public class UsingPrimeTestClockVirtualDayTimeDstAdvance : UnitTestBase
     ///   Verifies dispose-at-hit-cap stops further fires during a spring-gap Advance (hang guard C5).
     /// </summary>
     /// <remarks>
-    ///   Added for the RunBefore spring-forward hang / VZ-148 hang-guard retention; after tick-align, RunBefore
+    ///   Added for the RunBefore spring-forward hang / Z-148 hang-guard retention; after tick-align, RunBefore
     ///   completes healthy (under FireHitCap) without needing the timeout path (mirrors SystemClock companion).
     /// </remarks>
     [Fact]
@@ -490,13 +490,13 @@ public class UsingPrimeTestClockVirtualDayTimeDstAdvance : UnitTestBase
             await AdvanceWithHangGuardAsync(clock, Duration.FromHours(48), cancellationToken);
 
             recorder.HitCount.Should().Be(2,
-                "Noda RunBefore on Chicago must complete with the healthy two-fire matrix (VZ-148).");
+                "Noda RunBefore on Chicago must complete with the healthy two-fire matrix (Z-148).");
             recorder.HitsAfterDispose.Should().Be(0);
 
             int hitsAfterHealthyAdvance = recorder.HitCount;
             await Task.Delay(TimeSpan.FromMilliseconds(200), cancellationToken);
             recorder.HitCount.Should().Be(hitsAfterHealthyAdvance,
-                "no further fires after healthy Advance completes (RunBefore spring-forward hang / VZ-148 hang guard).");
+                "no further fires after healthy Advance completes (RunBefore spring-forward hang / Z-148 hang guard).");
         }
     }
 
@@ -504,7 +504,7 @@ public class UsingPrimeTestClockVirtualDayTimeDstAdvance : UnitTestBase
     ///   Verifies RunFirst Advance across the Chicago fall-back overlap fires once at the earlier Absolute Instant.
     /// </summary>
     /// <remarks>
-    ///   Documents unchanged fall-back / DuplicateTimeBehavior.RunFirst scheduling (C4); companion pin for VZ-148.
+    ///   Documents unchanged fall-back / DuplicateTimeBehavior.RunFirst scheduling (C4); companion pin for Z-148.
     ///   Uses 24 h so the Advance crosses the overlap day without the following day's 01:30.
     /// </remarks>
     [Fact]
@@ -527,7 +527,7 @@ public class UsingPrimeTestClockVirtualDayTimeDstAdvance : UnitTestBase
     ///   Verifies RunLast Advance across the Chicago fall-back overlap fires once at the later Absolute Instant.
     /// </summary>
     /// <remarks>
-    ///   Documents unchanged fall-back / DuplicateTimeBehavior.RunLast scheduling (C4); companion pin for VZ-148.
+    ///   Documents unchanged fall-back / DuplicateTimeBehavior.RunLast scheduling (C4); companion pin for Z-148.
     ///   Uses 24 h so the Advance crosses the overlap day without the following day's 01:30.
     /// </remarks>
     [Fact]
