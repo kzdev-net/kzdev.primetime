@@ -14,6 +14,7 @@ namespace KZDev.SystemClock.PrimeTime.Testing.UnitTests;
 ///   Testing-surface interval timer extension coverage.
 /// </summary>
 [ExcludeFromCodeCoverage]
+[Collection(WallClockRealtimeTimersCollection.Name)]
 public class UsingIPrimeClockIntervalTimers : UnitTestBase
 {
     //----------------------------------------------------------------------------

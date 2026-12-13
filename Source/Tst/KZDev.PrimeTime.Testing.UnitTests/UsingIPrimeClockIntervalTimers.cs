@@ -16,6 +16,7 @@ namespace KZDev.PrimeTime.Testing.UnitTests;
 ///   Testing-surface interval timer regression tests.
 /// </summary>
 [ExcludeFromCodeCoverage]
+[Collection(WallClockRealtimeTimersCollection.Name)]
 public class UsingIPrimeClockIntervalTimers : UnitTestBase
 {
     #region Constructors/Finalizers

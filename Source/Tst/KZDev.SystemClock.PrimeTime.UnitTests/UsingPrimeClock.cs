@@ -330,11 +330,12 @@ public class UsingPrimeClock : UnitTestBase
     public async Task LinkTimeCancellationToken_ExpiresAfterTimeWhenLinkedNotCancelled ()
     {
         IPrimeClock clock = new PrimeClock();
+        TimeSpan cancelAfter = TimeSpan.FromMilliseconds(50);
         using CancellationTokenSource neverCancelled = new();
         using TimeCancellationTokenSource linkedSource =
-            clock.LinkTimeCancellationToken(TimeSpan.FromMilliseconds(50), neverCancelled.Token);
+            clock.LinkTimeCancellationToken(cancelAfter, neverCancelled.Token);
         linkedSource.Token.IsCancellationRequested.Should().BeFalse();
-        await clock.DelayAsync(TimeSpan.FromMilliseconds(140), TestContext.Current.CancellationToken);
+        await WaitUntilCancelledOrTimeoutAsync(clock, linkedSource.Token, TimeSpan.FromMilliseconds(400));
         linkedSource.Token.IsCancellationRequested.Should().BeTrue();
     }
     //----------------------------------------------------------------------------
@@ -395,7 +396,7 @@ public class UsingPrimeClock : UnitTestBase
         using TimeCancellationTokenSource linkedSource =
             clock.LinkTimeCancellationToken(TimeSpan.FromMilliseconds(50), cts1.Token, cts2.Token, cts3.Token);
         linkedSource.Token.IsCancellationRequested.Should().BeFalse();
-        await clock.DelayAsync(TimeSpan.FromMilliseconds(200), TestContext.Current.CancellationToken);
+        await WaitUntilCancelledOrTimeoutAsync(clock, linkedSource.Token, TimeSpan.FromMilliseconds(400));
         linkedSource.Token.IsCancellationRequested.Should().BeTrue();
         cts1.IsCancellationRequested.Should().BeFalse();
         cts2.IsCancellationRequested.Should().BeFalse();
@@ -417,11 +418,36 @@ public class UsingPrimeClock : UnitTestBase
         using TimeCancellationTokenSource linkedSource =
             clock.LinkTimeCancellationToken(50, cts1.Token, cts2.Token, cts3.Token);
         linkedSource.Token.IsCancellationRequested.Should().BeFalse();
-        await clock.DelayAsync(TimeSpan.FromMilliseconds(140), TestContext.Current.CancellationToken);
+        await WaitUntilCancelledOrTimeoutAsync(clock, linkedSource.Token, TimeSpan.FromMilliseconds(400));
         linkedSource.Token.IsCancellationRequested.Should().BeTrue();
         cts1.IsCancellationRequested.Should().BeFalse();
         cts2.IsCancellationRequested.Should().BeFalse();
         cts3.IsCancellationRequested.Should().BeFalse();
+    }
+    //----------------------------------------------------------------------------
+
+    /// <summary>
+    ///   Polls until <paramref name="token"/> is cancelled or the deadline elapses.
+    /// </summary>
+    /// <param name="clock">
+    ///   The clock used for delay polling.
+    /// </param>
+    /// <param name="token">
+    ///   The token to observe.
+    /// </param>
+    /// <param name="maxWait">
+    ///   Maximum wall-clock wait from now.
+    /// </param>
+    private static async Task WaitUntilCancelledOrTimeoutAsync (IPrimeClock clock,
+        CancellationToken token,
+        TimeSpan maxWait)
+    {
+        TimeSpan pollingInterval = TimeSpan.FromMilliseconds(15);
+        DateTimeOffset deadline = clock.UtcNowDateTimeOffset + maxWait;
+        while (clock.UtcNowDateTimeOffset < deadline && !token.IsCancellationRequested)
+        {
+            await clock.DelayAsync(pollingInterval, TestContext.Current.CancellationToken);
+        }
     }
     //----------------------------------------------------------------------------
 

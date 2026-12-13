@@ -23,6 +23,7 @@ namespace KZDev.SystemClock.PrimeTime.UnitTests;
 ///   otherwise exercised through <see cref="PrimeTestClock"/> virtual day-time timers.
 /// </summary>
 [ExcludeFromCodeCoverage]
+[Collection(WallClockRealtimeTimersCollection.Name)]
 public class UsingClockDayTimeTimerRegistration : UnitTestBase
 {
     /// <summary>

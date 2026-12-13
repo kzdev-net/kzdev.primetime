@@ -21,6 +21,7 @@ namespace KZDev.PrimeTime.UnitTests;
 ///   Change(Duration), Change(Duration, Duration), Unsafe).
 /// </summary>
 [ExcludeFromCodeCoverage]
+[Collection(WallClockRealtimeTimersCollection.Name)]
 public class UsingIPrimeClockIntervalTimers : UnitTestBase
 {
     //----------------------------------------------------------------------------

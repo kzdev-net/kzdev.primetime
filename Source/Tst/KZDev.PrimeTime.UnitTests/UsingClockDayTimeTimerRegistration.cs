@@ -24,6 +24,7 @@ namespace KZDev.PrimeTime.UnitTests;
 ///   <c>net481</c> target).
 /// </summary>
 [ExcludeFromCodeCoverage]
+[Collection(WallClockRealtimeTimersCollection.Name)]
 public class UsingClockDayTimeTimerRegistration : UnitTestBase
 {
     /// <summary>

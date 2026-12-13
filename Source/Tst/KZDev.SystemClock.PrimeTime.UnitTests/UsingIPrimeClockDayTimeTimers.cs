@@ -20,6 +20,7 @@ namespace KZDev.SystemClock.PrimeTime.UnitTests;
 ///   <see cref="PrimeTestClock"/> and <c>FakeTimeProvider</c> tests.
 /// </remarks>
 [ExcludeFromCodeCoverage]
+[Collection(WallClockRealtimeTimersCollection.Name)]
 public class UsingIPrimeClockDayTimeTimers : UnitTestBase
 {
     /// <summary>

@@ -28,6 +28,7 @@ namespace KZDev.SystemClock.PrimeTime.UnitTests;
 ///   <see cref="PrimeTestClock"/> and <c>FakeTimeProvider</c> tests in the Testing assemblies.
 /// </remarks>
 [ExcludeFromCodeCoverage]
+[Collection(WallClockRealtimeTimersCollection.Name)]
 public class UsingIPrimeClockIntervalTimers : UnitTestBase
 {
     //----------------------------------------------------------------------------

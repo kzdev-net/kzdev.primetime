@@ -24,6 +24,7 @@ namespace KZDev.PrimeTime.UnitTests;
 ///   are covered by <see cref="PrimeTestClock"/> tests in the Testing assembly.
 /// </remarks>
 [ExcludeFromCodeCoverage]
+[Collection(WallClockRealtimeTimersCollection.Name)]
 public class UsingIPrimeClockDayTimeTimers : UnitTestBase
 {
     //----------------------------------------------------------------------------
