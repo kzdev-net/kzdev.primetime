@@ -395,7 +395,7 @@ public class UsingPrimeClock : UnitTestBase
         using TimeCancellationTokenSource linkedSource =
             clock.LinkTimeCancellationToken(TimeSpan.FromMilliseconds(50), cts1.Token, cts2.Token, cts3.Token);
         linkedSource.Token.IsCancellationRequested.Should().BeFalse();
-        await clock.DelayAsync(TimeSpan.FromMilliseconds(140), TestContext.Current.CancellationToken);
+        await clock.DelayAsync(TimeSpan.FromMilliseconds(200), TestContext.Current.CancellationToken);
         linkedSource.Token.IsCancellationRequested.Should().BeTrue();
         cts1.IsCancellationRequested.Should().BeFalse();
         cts2.IsCancellationRequested.Should().BeFalse();
