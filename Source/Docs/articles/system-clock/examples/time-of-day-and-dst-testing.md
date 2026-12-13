@@ -12,7 +12,7 @@ Deterministic DST tests under a virtual **`PrimeTestClock`**. The System Clock s
 
 ## Unit Advance Facts (Local DST gap / overlap)
 
-SystemClock unit tests such as `UsingPrimeTestClockVirtualDayTimeDstAdvance` assert Absolute fire instants across spring-forward gaps and fall-back overlaps. Those Facts require a Chicago-style `TimeZoneInfo.Local` (US Central). On Linux/CI set `TZ=America/Chicago`; on Windows use a Central Time local zone. If Local has no spring gap / fall-back overlap for the scenario dates, the Facts **fail** with an actionable message — they do not skip.
+SystemClock unit tests such as `UsingPrimeTestClockVirtualDayTimeDstAdvance` assert Absolute fire instants across spring-forward gaps and fall-back overlaps. Those Facts require a Chicago-style `TimeZoneInfo.Local` (US Central). On Linux/CI set `TZ=America/Chicago` (GitHub Actions `test-standard` job env, and `linuxtest` container image/`docker run`); on Windows use a Central Time local zone. If Local has no spring gap / fall-back overlap for the scenario dates, the Facts **fail** with an actionable message — they do not skip.
 
 ## Related
 

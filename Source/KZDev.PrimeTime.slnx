@@ -119,6 +119,15 @@
     <File Path="Src/package.cmd" />
     <File Path="stryker-config.json" />
   </Folder>
+  <Folder Name="/Solution Items/LinuxTest/">
+    <File Path=".dockerignore" />
+    <File Path="linuxtest-assert.sh" />
+    <File Path="linuxtest-chown.sh" />
+    <File Path="linuxtest-wallclock.sh" />
+    <File Path="linuxtest.dockerfile" />
+    <File Path="linuxtest.ps1" />
+    <File Path="linuxtest.sh" />
+  </Folder>
   <Folder Name="/Source/">
     <File Path="Src/Directory.Build.props" />
     <File Path="Src/Directory.Packages.props" />
@@ -172,6 +181,7 @@
     <File Path="Src/Directory.Packages.props" />
     <File Path="Tst/Directory.Build.props" />
     <File Path="Tst/Directory.Packages.props" />
+    <File Path="Tst/README.md" />
     <Project Path="Tst/KZDev.PrimeTime.TestBase/KZDev.PrimeTime.TestBase.csproj">
       <BuildType Solution="Package|*" Project="Release" />
       <Build Solution="Package|*" Project="false" />

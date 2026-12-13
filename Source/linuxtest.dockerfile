@@ -27,9 +27,12 @@
 ARG SDK_VERSION
 FROM mcr.microsoft.com/dotnet/sdk:${SDK_VERSION}
 
+# America/Chicago so SystemClock Local DST Advance Facts see US Central spring/fall transitions (C7 / VZ-148).
+# Host scripts also pass -e TZ=America/Chicago on test containers; this covers default CMD / manual docker run.
 ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 \
     DOTNET_NOLOGO=1 \
-    NUGET_PACKAGES=/nuget
+    NUGET_PACKAGES=/nuget \
+    TZ=America/Chicago
 
 # Install the lower Microsoft.NETCore.App runtimes into the same dotnet root the SDK image uses.
 # Placed before the source COPY so source edits do not re-run it. Any install failure fails the build.

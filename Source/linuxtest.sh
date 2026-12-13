@@ -1259,9 +1259,11 @@ lt_unconstrained_tfm() {
         lt_out "linuxtest: running unit tests in the container (Release, ${tfm}) ..."
     fi
     readme_path="$(dirname "$source_root")/README.md"
+    # TZ=America/Chicago so SystemClock Local DST Advance Facts see US Central spring/fall transitions (C7 / VZ-148).
     run_args=(run --rm
         --mount "type=volume,source=${LT_NUGET_VOLUME_NAME},target=${LT_NUGET_PACKAGES_PATH}"
         -e "NUGET_PACKAGES=${LT_NUGET_PACKAGES_PATH}"
+        -e "TZ=America/Chicago"
         --mount "type=bind,source=${results_path},target=${LT_CONTAINER_RESULTS_PATH}"
         --mount "type=bind,source=${readme_path},target=/README.md,readonly"
         "$LT_IMAGE_NAME"
@@ -1567,11 +1569,13 @@ lt_run_constrained_segment() {
     else
         lt_out "linuxtest: running constrained wall-clock tests in the container (Release, ${tfm}, one CPU, serialized xUnit) ..."
     fi
+    # TZ=America/Chicago so SystemClock Local DST Advance Facts see US Central spring/fall transitions (C7 / VZ-148).
     run_args=(run --rm
         --cpus=1
         -e "DOTNET_PROCESSOR_COUNT=1"
         --mount "type=volume,source=${LT_NUGET_VOLUME_NAME},target=${LT_NUGET_PACKAGES_PATH}"
         -e "NUGET_PACKAGES=${LT_NUGET_PACKAGES_PATH}"
+        -e "TZ=America/Chicago"
         --mount "type=bind,source=${results_path},target=${LT_CONTAINER_RESULTS_PATH}"
         -e "LINUXTEST_WALLCLOCK_TFM=${tfm}")
     if [ "$LT_TEST_FILTER_SPECIFIED" -eq 1 ]; then

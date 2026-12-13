@@ -1441,10 +1441,12 @@ function Invoke-LtUnconstrainedTfm {
         Write-LtOut ('linuxtest: running unit tests in the container (Release, ' + $Tfm + ') ...')
     }
     $readmePath = Join-Path ([System.IO.Path]::GetDirectoryName($SourceRoot)) 'README.md'
+    # TZ=America/Chicago so SystemClock Local DST Advance Facts see US Central spring/fall transitions (C7 / VZ-148).
     $runArguments = @(
         'run', '--rm',
         '--mount', ('type=volume,source=' + $script:LtNugetVolumeName + ',target=' + $script:LtNugetPackagesPath),
         '-e', ('NUGET_PACKAGES=' + $script:LtNugetPackagesPath),
+        '-e', 'TZ=America/Chicago',
         '--mount', ('type=bind,source=' + $ResultsPath + ',target=' + $script:LtContainerResultsPath),
         '--mount', ('type=bind,source=' + $readmePath + ',target=/README.md,readonly'),
         $script:LtImageName,
@@ -1755,12 +1757,14 @@ function Invoke-LtConstrainedSegment {
         Write-LtOut ('linuxtest: running constrained wall-clock tests in the container (Release, ' + $Tfm +
             ', one CPU, serialized xUnit) ...')
     }
+    # TZ=America/Chicago so SystemClock Local DST Advance Facts see US Central spring/fall transitions (C7 / VZ-148).
     $runArguments = @(
         'run', '--rm',
         '--cpus=1',
         '-e', 'DOTNET_PROCESSOR_COUNT=1',
         '--mount', ('type=volume,source=' + $script:LtNugetVolumeName + ',target=' + $script:LtNugetPackagesPath),
         '-e', ('NUGET_PACKAGES=' + $script:LtNugetPackagesPath),
+        '-e', 'TZ=America/Chicago',
         '--mount', ('type=bind,source=' + $ResultsPath + ',target=' + $script:LtContainerResultsPath),
         '-e', ('LINUXTEST_WALLCLOCK_TFM=' + $Tfm))
     if ($FilterSpecified) {
